@@ -228,3 +228,63 @@ def test_below_threshold_empty():
     from job_search.triage import _below_threshold_lines
 
     assert _below_threshold_lines([]) == []
+
+
+def _run_triage(monkeypatch, backfill: bool, processed: dict):
+    from job_search import triage
+
+    raw = read_fixture("multi-job-digest.eml")
+    _, key, *_ = triage._extract(raw)
+    written = {}
+
+    class _Conn:
+        def logout(self):
+            pass
+
+    monkeypatch.setattr(triage, "ENABLED", True)
+    monkeypatch.setattr(triage, "BACKFILL", backfill)
+    monkeypatch.setattr(triage, "_imap_connect", lambda: _Conn())
+    monkeypatch.setattr(triage, "_fetch_new_alerts", lambda conn: [raw])
+    monkeypatch.setattr(triage, "read_processed_state",
+                        lambda: {k: "2026-11-20" for k in processed.get("keys", [])} | (
+                            {key: "2026-11-20"} if processed.get("this") else {}))
+    monkeypatch.setattr(triage, "read_digest", lambda d: "")
+    monkeypatch.setattr(triage, "read_recent_digests", lambda days: {})
+    monkeypatch.setattr(triage, "read_roles", lambda: [])
+    monkeypatch.setattr(triage, "apply_rules", lambda recs: ([], [f"SKIP {r.title}" for r in recs]))
+    monkeypatch.setattr(triage, "write_digest_and_state",
+                        lambda name, content, state: written.update(name=name, content=content,
+                                                                    state=state) or "sha")
+    triage.run()
+    return written, key
+
+
+def test_backfill_reassesses_processed_email(monkeypatch):
+    written, key = _run_triage(monkeypatch, backfill=True, processed={"this": True})
+    assert written["name"].endswith("-backfill")
+    assert written["content"].startswith("# Backfill digest")
+    assert "already processed: 0" in written["content"]
+    assert "- SKIP" in written["content"]
+    assert key in written["state"]
+
+
+def test_daily_skips_processed_email(monkeypatch):
+    written, _ = _run_triage(monkeypatch, backfill=False, processed={"this": True})
+    assert "-backfill" not in written["name"]
+    assert "already processed: 1" in written["content"]
+    assert "Job links in new emails: 0, parsed roles: 0" in written["content"]
+
+
+def test_digest_reports_job_links_vs_parsed(monkeypatch):
+    written, _ = _run_triage(monkeypatch, backfill=False, processed={})
+    import re
+    m = re.search(r"Job links in new emails: (\d+), parsed roles: (\d+)", written["content"])
+    assert m and int(m.group(1)) > 0 and m.group(1) == m.group(2)
+
+
+def test_since_days_env(monkeypatch):
+    from job_search.triage import _since_days
+
+    assert _since_days() == 2
+    monkeypatch.setenv("TRIAGE_SINCE_DAYS", "30")
+    assert _since_days() == 30

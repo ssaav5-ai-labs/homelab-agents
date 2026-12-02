@@ -37,6 +37,14 @@ from .vault import (
 logger = logging.getLogger("job-search.triage")
 
 ENABLED = os.environ.get("JOB_TRIAGE_ENABLED", "0") in ("1", "true", "yes")
+# Backfill: re-assess every alert in the IMAP window, ignoring processed.txt and
+# the recent-digest dedupe, and write digests/<date>-backfill.md (not posted by Hermes).
+BACKFILL = os.environ.get("TRIAGE_BACKFILL", "0") in ("1", "true", "yes")
+_JOB_ID_RE = re.compile(r"/jobs/view/(\d+)")
+
+
+def _since_days() -> int:
+    return int(os.environ.get("TRIAGE_SINCE_DAYS", "2"))
 
 _DEFAULT_ALLOWED_SENDERS = "jobalerts-noreply@linkedin.com"
 
@@ -96,7 +104,7 @@ def _imap_connect() -> imaplib.IMAP4:
 
 def _fetch_new_alerts(conn: imaplib.IMAP4) -> list[bytes]:
     conn.select("INBOX", readonly=True)
-    since = (datetime.now(UTC).date() - timedelta(days=2)).strftime("%d-%b-%Y")
+    since = (datetime.now(UTC).date() - timedelta(days=_since_days())).strftime("%d-%b-%Y")
     typ, data = conn.search(None, "SINCE", since)
     if typ != "OK":
         logger.warning("IMAP SEARCH failed: %s", typ)
@@ -199,7 +207,9 @@ def run() -> None:
 
     processed_state = read_processed_state()
 
-    existing_digest = read_digest(today)
+    digest_name = f"{today}-backfill" if BACKFILL else today
+    existing_digest = "" if BACKFILL else read_digest(today)
+    job_links = 0
 
     try:
         conn = _imap_connect()
@@ -229,7 +239,7 @@ def run() -> None:
     for raw in alerts:
         extracted = _extract(raw)
         _from_addr, dedup_key, plain, html, used_fallback, rejected = extracted
-        if dedup_key in processed_state:
+        if dedup_key in processed_state and not BACKFILL:
             already_processed += 1
             logger.info("email already processed: %s", dedup_key)
             continue
@@ -245,11 +255,14 @@ def run() -> None:
             records = _parse_alert(html, "text/html")
         else:
             continue
+        job_links += len(set(_JOB_ID_RE.findall(plain or html)))
         all_records.extend(records)
 
+    parsed_count = len(all_records)
     logger.info(
-        "parsed %d records, ignored %d messages, already processed=%d",
-        len(all_records), ignored, already_processed,
+        "parsed %d records from %d job links, ignored %d messages, already processed=%d",
+        parsed_count, job_links,
+        ignored, already_processed,
     )
 
     recent_digests = read_recent_digests(14)
@@ -261,7 +274,7 @@ def run() -> None:
         if role.get("source_id"):
             recent_source_ids.add(role["source_id"])
 
-    if recent_source_ids:
+    if recent_source_ids and not BACKFILL:
         filtered = []
         digest_skipped = 0
         for rec in all_records:
@@ -298,17 +311,18 @@ def run() -> None:
         digest_content = existing_digest.rstrip() + "\n\n" + "\n".join(new_lines)
     else:
         lines = [
-            f"# Daily digest {today}",
+            f"# {'Backfill' if BACKFILL else 'Daily'} digest {today}",
             "",
             f"Alerts: {len(alerts)}, ignored: {ignored}, already processed: {already_processed}, "
             f"after rules: {len(passed)}, shortlist: {len(shortlist)}",
+            f"Job links in new emails: {job_links}, parsed roles: {parsed_count}",
             f"Threshold: {threshold}, cap: {cap}",
             "",
         ]
 
         if skipped:
             lines.append("## Skipped by rules")
-            for s in skipped[:20]:
+            for s in (skipped if BACKFILL else skipped[:20]):
                 lines.append(f"- {s}")
             lines.append("")
 
@@ -325,8 +339,8 @@ def run() -> None:
         digest_content = "\n".join(lines)
 
     state_text = render_processed_state(processed_state, today)
-    commit_sha = write_digest_and_state(today, digest_content, state_text)
-    logger.info("digest path=%s", f"job-search/digests/{today}.md")
+    commit_sha = write_digest_and_state(digest_name, digest_content, state_text)
+    logger.info("digest path=%s", f"job-search/digests/{digest_name}.md")
     logger.info("commit sha=%s", commit_sha)
     logger.info("done in %.1fs", time.monotonic() - started)
 
