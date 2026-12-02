@@ -23,7 +23,7 @@ from datetime import UTC, datetime, timedelta
 from urllib.parse import urlparse
 
 from .parse import parse_alert as _parse_alert
-from .rules import apply_rules
+from .rules import evaluate_rules
 from .score import score_role as _score_role
 from .vault import (
     read_digest,
@@ -172,26 +172,55 @@ def _shortlist_lines(role, result: dict) -> list[str]:
         f"- Score: {result.get('score', '?')}/100",
         f"- Why: {result.get('why', '')}",
         f"- Gaps: {result.get('gaps', '')}",
-        f"- URL: {role.url}",
+        f"- URL: {_short_url(role)}",
         f"- Source: {role.source} ({role.source_id})",
         "",
     ]
 
 
-def _below_threshold_lines(below: list) -> list[str]:
-    """List scored roles under the threshold, so real roles that were assessed stay visible.
+def _tier(score: int, threshold: int, medium: int) -> str:
+    if score >= threshold:
+        return "high"
+    if score >= medium:
+        return "medium"
+    return "low"
 
-    The ``- Source:`` line keeps the existing digest dedupe regex matching them.
+
+def _tier_counts(scored: list, threshold: int, medium: int) -> dict[str, int]:
+    counts = {"high": 0, "medium": 0, "low": 0}
+    for _role, result, _flag in scored:
+        counts[_tier(result.get("score", 0), threshold, medium)] += 1
+    return counts
+
+
+def _short_url(role) -> str:
+    if role.source == "linkedin" and role.source_id:
+        return f"https://www.linkedin.com/jobs/view/{role.source_id}/"
+    return role.url
+
+
+def _tier_lines(scored: list, threshold: int, medium: int) -> list[str]:
+    """Every scored role, grouped High / Medium / Low, so the profile can be tuned.
+
+    Each entry keeps a ``- Source:`` line so the digest dedupe still matches it.
     """
-    if not below:
+    if not scored:
         return []
-    lines = ["## Below threshold"]
-    for role, result in below:
-        lines.append(f"### {role.title} at {role.company}")
-        lines.append(f"- Score: {result.get('score', '?')}/100")
-        lines.append(f"- Why: {result.get('why', '')}")
-        lines.append(f"- URL: {role.url}")
-        lines.append(f"- Source: {role.source} ({role.source_id})")
+    names = {"high": f"High ({threshold}+)", "medium": f"Medium ({medium}-{threshold - 1})",
+             "low": f"Low (under {medium})"}
+    lines = ["## All scored roles"]
+    for tier in ("high", "medium", "low"):
+        group = [x for x in scored if _tier(x[1].get("score", 0), threshold, medium) == tier]
+        if not group:
+            continue
+        lines.append(f"### {names[tier]}")
+        for role, result, flag in group:
+            where = f" · {role.location}" if role.location else ""
+            mark = f" · ⚑ {flag}" if flag else ""
+            lines.append(f"- **{result.get('score', '?')}** {role.title} at {role.company}"
+                         f"{where}{mark}")
+            lines.append(f"  - Why: {result.get('why', '')}")
+            lines.append(f"  - Source: {role.source} ({role.source_id}) · {_short_url(role)}")
         lines.append("")
     return lines
 
@@ -285,46 +314,49 @@ def run() -> None:
         logger.info("digest dedupe skipped=%d", digest_skipped)
         all_records = filtered
 
-    passed, skipped = apply_rules(all_records)
-    logger.info("kept=%d", len(passed))
+    evaluated = evaluate_rules(all_records)
+    # roles already in the pipeline (roles/) are not re-scored
+    to_score = [(r, reason) for r, reason in evaluated
+                if not (reason or "").startswith("seen:")]
+    passed = [r for r, reason in to_score if not reason]
+    logger.info("kept=%d flagged=%d", len(passed), len(to_score) - len(passed))
 
     scored = []
-    for role in passed:
+    for role, flag in to_score:
         try:
             result = _score_role(role.description or f"{role.title} at {role.company}")
-            scored.append((role, result))
+            scored.append((role, result, flag))
         except Exception as exc:
             logger.error("score failed: %s", exc)
 
-    sorted_scored = sorted(scored, key=lambda x: x[1].get("score", 0), reverse=True)
+    scored.sort(key=lambda x: x[1].get("score", 0), reverse=True)
     cap = int(os.environ.get("DAILY_CAP", "5"))
     threshold = int(os.environ.get("SHORTLIST_THRESHOLD", "70"))
-    shortlist = [(r, s) for r, s in sorted_scored if s.get("score", 0) >= threshold][:cap]
-    below = [(r, s) for r, s in sorted_scored if s.get("score", 0) < threshold]
-    logger.info("shortlisted=%d below_threshold=%d", len(shortlist), len(below))
+    medium = int(os.environ.get("TIER_MEDIUM", "50"))
+    shortlist = [(r, s) for r, s, flag in scored
+                 if not flag and s.get("score", 0) >= threshold][:cap]
+    logger.info("shortlisted=%d scored=%d", len(shortlist), len(scored))
+    tier_lines = _tier_lines(scored, threshold, medium)
 
-    if existing_digest and (shortlist or below):
+    if existing_digest and scored:
         new_lines = []
         for role, result in shortlist:
             new_lines.extend(_shortlist_lines(role, result))
-        new_lines.extend(_below_threshold_lines(below))
+        new_lines.extend(tier_lines)
         digest_content = existing_digest.rstrip() + "\n\n" + "\n".join(new_lines)
     else:
+        counts = _tier_counts(scored, threshold, medium)
         lines = [
             f"# {'Backfill' if BACKFILL else 'Daily'} digest {today}",
             "",
             f"Alerts: {len(alerts)}, ignored: {ignored}, already processed: {already_processed}, "
             f"after rules: {len(passed)}, shortlist: {len(shortlist)}",
             f"Job links in new emails: {job_links}, parsed roles: {parsed_count}",
-            f"Threshold: {threshold}, cap: {cap}",
+            f"Scored: {len(scored)} (high {counts['high']}, medium {counts['medium']}, "
+            f"low {counts['low']}; ⚑ = failed a profile rule)",
+            f"Threshold: {threshold}, medium from: {medium}, cap: {cap}",
             "",
         ]
-
-        if skipped:
-            lines.append("## Skipped by rules")
-            for s in (skipped if BACKFILL else skipped[:20]):
-                lines.append(f"- {s}")
-            lines.append("")
 
         if shortlist:
             lines.append("## Shortlist")
@@ -334,7 +366,7 @@ def run() -> None:
             lines.append("No roles above threshold.")
             lines.append("")
 
-        lines.extend(_below_threshold_lines(below))
+        lines.extend(tier_lines)
 
         digest_content = "\n".join(lines)
 
