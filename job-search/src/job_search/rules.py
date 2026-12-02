@@ -74,14 +74,26 @@ def _already_seen(source_id: str, existing_roles: list[dict]) -> bool:
 
 
 def apply_rules(roles: list[RoleRecord]) -> tuple[list[RoleRecord], list[str]]:
+    passed: list[RoleRecord] = []
+    skipped: list[str] = []
+    for role, skip_reason in evaluate_rules(roles):
+        if skip_reason:
+            sid = f" [{role.source_id}]" if role.source_id else ""
+            skipped.append(f"SKIP {role.title} at {role.company}{sid}: {skip_reason}")
+        else:
+            passed.append(role)
+    return passed, skipped
+
+
+def evaluate_rules(roles: list[RoleRecord]) -> list[tuple[RoleRecord, str | None]]:
+    """Return each role with the first rule it fails (``None`` when it passes)."""
     profile = read_profile()
     target_locations = profile.get("target_locations", [])
     target_seniority = profile.get("target_seniority", [])
     exclude_companies = [c.lower() for c in profile.get("exclude_companies", [])]
     existing = read_roles()
 
-    passed: list[RoleRecord] = []
-    skipped: list[str] = []
+    results: list[tuple[RoleRecord, str | None]] = []
 
     for role in roles:
         skip_reason = None
@@ -101,10 +113,6 @@ def apply_rules(roles: list[RoleRecord]) -> tuple[list[RoleRecord], list[str]]:
         elif target_seniority and not _match_seniority(role.title, target_seniority):
             skip_reason = f"seniority: {role.title}"
 
-        if skip_reason:
-            sid = f" [{role.source_id}]" if role.source_id else ""
-            skipped.append(f"SKIP {role.title} at {role.company}{sid}: {skip_reason}")
-        else:
-            passed.append(role)
+        results.append((role, skip_reason))
 
-    return passed, skipped
+    return results

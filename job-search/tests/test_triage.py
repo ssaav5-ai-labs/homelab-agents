@@ -206,28 +206,35 @@ def test_proxy_imap_reads_greeting_through_tunnel():
     assert conn.sock is tunnel
     assert conn.welcome == b"* OK IMAP4rev1 Service Ready"
 
-def test_below_threshold_roles_listed_with_source_line():
+def test_tier_lines_group_and_keep_source_line():
     import re
 
     from job_search.parse import RoleRecord
-    from job_search.triage import _below_threshold_lines
+    from job_search.triage import _tier_lines
 
-    role = RoleRecord(title="Platform Lead", company="AcmeCloud",
-                      url="https://www.linkedin.com/jobs/view/123", source="linkedin",
-                      source_id="123")
-    lines = _below_threshold_lines([(role, {"score": 55, "why": "scope too small"})])
-    text = "\n".join(lines)
-    assert lines[0] == "## Below threshold"
-    assert "Platform Lead at AcmeCloud" in text
-    assert "- Score: 55/100" in text
-    # the digest dedupe regex must still see below-threshold roles
-    assert re.search(r"- Source: linkedin \((\d+)\)", text)
+    def role(t, i):
+        return RoleRecord(title=t, company="AcmeCloud", location="Dublin",
+                          url=f"https://www.linkedin.com/comm/jobs/view/{i}/?trk=x",
+                          source="linkedin", source_id=str(i))
+
+    scored = [
+        (role("Head of Platform", 1), {"score": 82, "why": "fits"}, None),
+        (role("Platform Lead", 2), {"score": 55, "why": "scope"}, "location: London"),
+        (role("IT Manager", 3), {"score": 20, "why": "no"}, None),
+    ]
+    text = "\n".join(_tier_lines(scored, 70, 50))
+    assert text.index("### High (70+)") < text.index("Head of Platform")
+    assert text.index("### Medium (50-69)") < text.index("Platform Lead")
+    assert text.index("### Low (under 50)") < text.index("IT Manager")
+    assert "⚑ location: London" in text
+    assert "https://www.linkedin.com/jobs/view/2/" in text and "trk=" not in text
+    assert len(re.findall(r"- Source: linkedin \((\d+)\)", text)) == 3
 
 
-def test_below_threshold_empty():
-    from job_search.triage import _below_threshold_lines
+def test_tier_lines_empty():
+    from job_search.triage import _tier_lines
 
-    assert _below_threshold_lines([]) == []
+    assert _tier_lines([], 70, 50) == []
 
 
 def _run_triage(monkeypatch, backfill: bool, processed: dict):
@@ -251,7 +258,9 @@ def _run_triage(monkeypatch, backfill: bool, processed: dict):
     monkeypatch.setattr(triage, "read_digest", lambda d: "")
     monkeypatch.setattr(triage, "read_recent_digests", lambda days: {})
     monkeypatch.setattr(triage, "read_roles", lambda: [])
-    monkeypatch.setattr(triage, "apply_rules", lambda recs: ([], [f"SKIP {r.title}" for r in recs]))
+    monkeypatch.setattr(triage, "evaluate_rules",
+                        lambda recs: [(r, "location: London") for r in recs])
+    monkeypatch.setattr(triage, "_score_role", lambda text: {"score": 40, "why": "w"})
     monkeypatch.setattr(triage, "write_digest_and_state",
                         lambda name, content, state: written.update(name=name, content=content,
                                                                     state=state) or "sha")
@@ -264,7 +273,8 @@ def test_backfill_reassesses_processed_email(monkeypatch):
     assert written["name"].endswith("-backfill")
     assert written["content"].startswith("# Backfill digest")
     assert "already processed: 0" in written["content"]
-    assert "- SKIP" in written["content"]
+    assert "### Low (under 50)" in written["content"]
+    assert "⚑ location: London" in written["content"]
     assert key in written["state"]
 
 
