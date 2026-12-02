@@ -80,6 +80,9 @@ def parse_linkedin_digest(text: str) -> list[RoleRecord]:
 
     Returns one RoleRecord per job block.
     """
+    # Mail fetched over IMAP keeps CRLF line endings; without normalising them the
+    # dashed separators never match and a whole digest collapses into one record.
+    text = text.replace("\r\n", "\n").replace("\r", "\n")
     blocks = _LINKEDIN_DASH_SEP.split(text)
     records: list[RoleRecord] = []
 
