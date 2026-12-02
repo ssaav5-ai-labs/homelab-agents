@@ -138,4 +138,20 @@ def test_checker_summary_slot_mentions_not_rejected():
 
                 result = draft_application(AI_AD, role_id="test-789")
                 assert "rejected" not in result or not result["rejected"]
-                assert result["draft"] == checker_output
+                # the Writer's draft is kept, with the Checker's findings in a Check box on top
+                assert result["draft"].startswith("## ⚠ Check\n\nValidation result: OK")
+                assert result["draft"].endswith(clean)
+
+def test_compose_draft_keeps_writer_text():
+    from job_search.draft import _compose_draft
+
+    out = _compose_draft("## CV summary\nX\n## Cover note\nY", "1. claim unsupported")
+    assert out.index("## ⚠ Check") < out.index("1. claim unsupported") < out.index("## CV summary")
+    assert "## Cover note\nY" in out
+
+
+def test_compose_draft_without_writer_output():
+    from job_search.draft import _compose_draft
+
+    assert _compose_draft("", "OK") == "OK"
+    assert _compose_draft("same", "same") == "same"

@@ -88,3 +88,11 @@ def test_parse_alert_falls_back_to_generic_for_non_linkedin():
     records = parse_alert("New job! Title: DevOps\nhttps://greenhouse.io/jobs/123", "text/plain")
     assert len(records) >= 1
     assert records[0].source == "generic"
+
+def test_linkedin_digest_with_crlf_line_endings():
+    """IMAP delivers CRLF; every job in the digest must still become its own record."""
+    lf = extract_text_plain(read_fixture("multi-job-digest.eml")).replace("\r\n", "\n")
+    expected = parse_linkedin_digest(lf)
+    assert len(expected) > 1
+    records = parse_linkedin_digest(lf.replace("\n", "\r\n"))
+    assert [(r.title, r.source_id) for r in records] == [(r.title, r.source_id) for r in expected]
