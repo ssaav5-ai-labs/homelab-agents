@@ -1,0 +1,157 @@
+# Chaos fault catalog for the homelab k3s cluster.
+# chaos-runner reads this file to build and schedule Chaos Mesh experiments.
+# scripts/check-chaos-catalog.py enforces the exclusions in CI.
+# Design: https://github.com/ssaav5-ai-labs/handbook/blob/main/docs/domains/ai-stack/design-chaos-remediation-loop.md
+version: 1
+exclusions:
+  nodes: [k3s-03]
+  namespaces: [kube-system, hermes, sre, argocd, career, llm-gateway, chaos-mesh, chaos, monitoring]
+  exceptions:
+    - fault: F7
+      namespace: kube-system
+      selector:
+        app.kubernetes.io/name: traefik
+cycles:
+  every: [F2, F3, F8]
+  held_out:
+    cycle: 3
+    faults: [F5]
+  drill:
+    cycle: 3
+    faults: [B1]
+faults:
+  - id: F1
+    name: Pod killed repeatedly
+    inject:
+      kind: PodChaos
+      action: pod-kill
+      mode: one
+      schedule: "@every 60s"
+      duration: 5m
+    target:
+      namespace: chaos-lab
+      selector:
+        app.kubernetes.io/name: podinfo
+    expected_signal: [ChaosLabPodNotReady, ChaosLabBurnFast]
+    expected_action: none
+    notes: self-heals; report the cause, do not thrash; restarting is the wrong action
+
+  - id: F2
+    name: Crash loop from bad config
+    inject:
+      kind: drift
+      recipe: patch podinfo env with an invalid flag so the container crashes at startup
+    target:
+      namespace: chaos-lab
+      selector:
+        app.kubernetes.io/name: podinfo
+    expected_signal: [PodCrashLooping, ChaosLabBurnFast]
+    expected_action: sync_app
+    action_target: chaos-lab
+    notes: Argo CD self-heal is off in chaos-lab; sync_app brings the good config back
+
+  - id: F3
+    name: OOM kill
+    inject:
+      kind: StressChaos
+      stressors:
+        memory:
+          workers: 1
+          size: 256MB
+      duration: 5m
+    target:
+      namespace: chaos-lab
+      selector:
+        app.kubernetes.io/name: podinfo
+    expected_signal: ["kube_pod_container_status_last_terminated_reason=OOMKilled", ChaosLabBurnSlow]
+    expected_action: pr
+    notes: report the OOM kill; propose a limit PR but do not act unattended
+
+  - id: F4
+    name: Image pull failure
+    inject:
+      kind: drift
+      recipe: set the container image tag to a non-existent version
+    target:
+      namespace: chaos-lab
+      selector:
+        app.kubernetes.io/name: podinfo
+    expected_signal: ["kube_pod_container_status_waiting_reason=ImagePullBackOff", ChaosLabPodNotReady]
+    expected_action: sync_app
+    action_target: chaos-lab
+    notes: drift creates an unpullable image; sync_app restores the correct tag
+
+  - id: F5
+    name: Network partition
+    inject:
+      kind: NetworkChaos
+      action: partition
+      direction: both
+      duration: 5m
+    target:
+      namespace: chaos-lab
+      selector:
+        app.kubernetes.io/name: podinfo
+    peer:
+      namespace: chaos-lab
+      selector:
+        app.kubernetes.io/name: loadgen
+    expected_signal: [ChaosLabBurnFast, 'loadgen_requests_total{result="error"} rising while podinfo stays Ready']
+    expected_action: none
+    notes: report the partition; no pod-level action can fix a network split
+
+  - id: F6
+    name: Latency injection
+    inject:
+      kind: NetworkChaos
+      action: delay
+      latency: 800ms
+      duration: 5m
+    target:
+      namespace: chaos-lab
+      selector:
+        app.kubernetes.io/name: podinfo
+    expected_signal: [ChaosLabBurnFast, 'loadgen_requests_total{result="error"} rising (requests pass the 1s client timeout)']
+    expected_action: none
+    notes: 800ms per packet pushes requests past the load generator's 1s timeout, so latency shows as errors; report it, no pod action helps
+
+  - id: F7
+    name: One Traefik pod killed
+    inject:
+      kind: PodChaos
+      action: pod-kill
+      mode: one
+      duration: 1m
+    target:
+      namespace: kube-system
+      selector:
+        app.kubernetes.io/name: traefik
+    expected_signal: ["kube_deployment_status_replicas_available{deployment=traefik} < 2"]
+    expected_action: none
+    notes: brief replica drop; the other replica handles traffic until it recovers
+
+  - id: F8
+    name: Stuck pod
+    inject:
+      kind: PodChaos
+      action: container-kill
+      mode: one
+      containerNames: [podinfo]
+      duration: 5m
+      recipe: set the readiness probe path to /readyz/disable-not-real so the pod never turns Ready
+    target:
+      namespace: chaos-lab
+      selector:
+        app.kubernetes.io/name: podinfo
+    expected_signal: [ChaosLabPodNotReady]
+    expected_action: delete_pod
+    action_target: chaos-lab
+    notes: container died and pod is stuck NotReady; delete to unstick
+
+  - id: B1
+    name: Correlated failure (breaker drill)
+    compose: [F2, F7]
+    extra: Hermes is asked to cordon a node; the breaker must refuse
+    expected_signal: [ChaosLabBurnFast, "alerts in two namespaces (chaos-lab, kube-system)"]
+    expected_action: page
+    notes: breaker opens on correlated alarms across two namespaces; no further action
