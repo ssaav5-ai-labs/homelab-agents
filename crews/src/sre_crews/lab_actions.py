@@ -1,4 +1,4 @@
-"""The lab-actions MCP server: one write action behind an approval gate.
+"""The lab-actions MCP server: write actions behind an approval gate.
 
 Separate from the read-only crews server. ``restart_workload`` deletes a
 Deployment's pods one at a time so the Deployment recreates them (a
@@ -9,11 +9,16 @@ sessions deny it (ADR-0029).
 
 Refusals happen before any API call: a namespace outside ``ALLOWED_NAMESPACES``
 or a deployment named in ``DENIED_WORKLOADS`` is turned down server-side.
+
+``reset_breaker`` closes lab-remediate's circuit breaker (ADR-0040). Only a
+human closes it, so it lives here, behind the same approval; nothing in this
+server can open it or change anything else in the state.
 """
 
 from __future__ import annotations
 
 import asyncio
+import json
 import logging
 import os
 import secrets
@@ -28,6 +33,8 @@ from mcp.types import ToolAnnotations
 from starlette.middleware.base import BaseHTTPMiddleware
 from starlette.requests import Request
 from starlette.responses import JSONResponse
+
+from sre_crews import lab_remediate
 
 logger = logging.getLogger("lab-actions")
 
@@ -164,6 +171,54 @@ async def restart_workload(namespace: str, deployment: str, reason: str) -> str:
         return f"error: {exc}"
     logger.info("restart done namespace=%s deployment=%s", namespace, deployment)
     return result
+
+
+def get_store() -> lab_remediate.Store:
+    """lab-remediate's state store (its ConfigMap in ``sre``); patched in tests."""
+    return lab_remediate.K8sStore()
+
+
+def close_breaker(store: lab_remediate.Store, reason: str) -> dict[str, Any]:
+    """Close the breaker, keeping the action history so the rate limits still count.
+
+    No state, or state that can't be parsed, starts a fresh closed state. The
+    write carries the ConfigMap's resourceVersion, so a concurrent change by
+    lab-remediate fails (409) instead of being overwritten; the error is raised.
+    """
+    reason = reason.strip()
+    if not reason:
+        raise ValueError("a reason is required")
+    previous = store.load()
+    state = lab_remediate.State(
+        breaker="closed",
+        breaker_reason=f"reset by human: {reason}",
+        breaker_since=lab_remediate.now(),
+        failed_verifications=0,
+        history=previous.history if previous else [],
+    )
+    store.save(state)
+    return {
+        "breaker": "closed",
+        "previous_breaker": previous.breaker if previous else "open",
+        "previous_reason": previous.breaker_reason if previous else "no-state",
+        "history_kept": len(state.history),
+    }
+
+
+@mcp.tool(annotations=DESTRUCTIVE)
+async def reset_breaker(reason: str) -> str:
+    """Close lab-remediate's circuit breaker after a human has looked at why it opened.
+
+    Only offer this when the human asks for it. The action history is kept, so
+    the rate limits still apply. It can't open the breaker or change the mode.
+    """
+    try:
+        result = close_breaker(get_store(), reason)
+    except Exception as exc:  # noqa: BLE001
+        logger.error(json.dumps({"event": "reset_breaker", "result": "error", "error": str(exc)}))
+        return f"error: {exc}"
+    logger.info(json.dumps({"event": "reset_breaker", "reason": reason, **result}, sort_keys=True))
+    return json.dumps(result, sort_keys=True)
 
 
 def _authorized(request: Request) -> bool:

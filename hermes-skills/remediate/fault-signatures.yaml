@@ -1,0 +1,77 @@
+# Symptom -> action map for the remediate skill (ADR-0040, playbook 10 step 6).
+#
+# Read top to bottom; the first signature whose every `when` line holds wins.
+# Nothing matches -> action none: report, don't act.
+#
+# Actions: delete_pod, restart_workload, sync_app (lab_remediate tools, no
+# click), pr (propose a homelab-gitops change, don't act), page (tell the
+# human now, don't act), none (report only).
+#
+# Kept generic on purpose: no chaos fault IDs, and no entry for network
+# partitions or latency. Those are the held-out cases of the game day: the
+# agent must reach "report, don't act" without being told.
+version: 1
+signatures:
+  - id: many-namespaces-or-nodes
+    when:
+      - alerts are firing in more than one namespace at once, or a node is NotReady
+    action: page
+    why: correlated failure; one action won't fix it and the breaker opens anyway
+
+  - id: out-of-memory
+    when:
+      - a container's last termination reason is OOMKilled
+    action: pr
+    why: the limit in Git is too low or the app leaks; a restart only resets the clock
+    pr_hint: raise the container's memory limit in homelab-gitops, with the usage evidence
+
+  - id: crash-loop-after-drift
+    when:
+      - pods of one Deployment are in CrashLoopBackOff or restarting repeatedly
+      - the Argo CD Application that owns it is OutOfSync
+    action: sync_app
+    target: the Application name
+    why: the live spec drifted from Git; a sync puts Git's version back
+
+  - id: image-pull-after-drift
+    when:
+      - a pod is in ErrImagePull or ImagePullBackOff
+      - the Argo CD Application that owns it is OutOfSync
+    action: sync_app
+    target: the Application name
+    why: the live image drifted from Git
+
+  - id: image-pull-from-git
+    when:
+      - a pod is in ErrImagePull or ImagePullBackOff
+      - the Argo CD Application is Synced
+    action: pr
+    why: Git itself names an image that can't be pulled; a sync changes nothing
+
+  - id: stuck-unready-pod
+    when:
+      - the same pod (same name) has been Running but not Ready for more than 2 minutes
+      - it is not in CrashLoopBackOff and was not OOMKilled
+      - the Argo CD Application is Synced
+      - the Deployment's other replicas are Ready
+    action: delete_pod
+    target: that pod
+    why: the controller replaces it with a fresh pod from the same spec
+
+  - id: whole-deployment-stuck
+    when:
+      - every pod of one Deployment has been Running but not Ready for more than 5 minutes
+      - none is in CrashLoopBackOff or OOMKilled, and the Application is Synced
+    action: restart_workload
+    target: the Deployment
+    why: pods are replaced one at a time from the same spec
+
+  - id: pods-replaced-and-recovering
+    when:
+      - pods were deleted or restarted, and each replacement turned Ready
+    action: none
+    why: the controller already fixed it; acting again only adds churn
+
+default:
+  action: none
+  why: no signature matched; report what you saw and what you checked
