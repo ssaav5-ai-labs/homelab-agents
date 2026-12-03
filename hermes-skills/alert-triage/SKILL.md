@@ -1,13 +1,13 @@
 ---
 name: alert-triage
 description: "Diagnose a Grafana Cloud alert. Route warning and critical alerts to the SRE crew's investigate_alert tool and post its report; fall back to read-only cluster checks when the crew is unavailable. Use when a firing alert arrives via the poller or webhook, or when asked to look at a specific alert."
-version: 0.2.0
+version: 0.3.0
 license: MIT
 metadata:
   hermes:
     tags: [homelab, kubernetes, sre, alerting, grafana]
     requires_toolsets: [terminal, mcp-crews]
-    related_skills: [lab-status]
+    related_skills: [lab-status, remediate]
 ---
 
 # alert-triage
@@ -39,6 +39,8 @@ Call `investigate_alert` with a single alert object carrying the alert's `labels
 > Crew report:
 
 If the tool errors, times out, or returns "busy", do the read-only checks below yourself and say the crew was not available.
+
+After posting the crew report, follow the `remediate` skill: it decides whether one policy-gated action on `lab_remediate` applies, and reports it.
 
 ## Read-only checks (fallback and info alerts)
 
