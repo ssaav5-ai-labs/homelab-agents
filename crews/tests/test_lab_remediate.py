@@ -1,7 +1,7 @@
 """lab-remediate policy tests (ADR-0040): every refusal, every breaker trigger,
 fail-closed start, shadow mode, rate limits and the one-JSON-line log.
 
-No cluster: a FakeStore and a FakeCluster stand in for the Lease/ConfigMap and
+No cluster: a FakeStore and a FakeCluster stand in for the state ConfigMap and
 the Kubernetes API. The clock is patched.
 """
 
@@ -511,3 +511,105 @@ def test_breaker_status_without_state_reports_open(env):
     env.store.state = None
     status = call(lr.breaker_status())
     assert (status["breaker"], status["breaker_reason"]) == ("open", "no-state")
+
+
+# --------------------------------------------------------------------------- K8sStore
+
+
+class _Meta:
+    def __init__(self, rv):
+        self.resource_version = rv
+
+
+class _CM:
+    def __init__(self, data, rv):
+        self.data = data
+        self.metadata = _Meta(rv)
+
+
+class FakeCoreV1:
+    """The two ConfigMap calls K8sStore makes, with resourceVersion checks."""
+
+    def __init__(self, data=None, exists=True):
+        self.cm = _CM(data, "1") if exists else None
+        self.replaced = []
+
+    def read_namespaced_config_map(self, name, namespace):
+        assert (name, namespace) == (lr.STATE_CONFIGMAP, lr.STATE_NAMESPACE)
+        if self.cm is None:
+            raise RuntimeError("(404) Not Found")
+        return self.cm
+
+    def replace_namespaced_config_map(self, name, namespace, body):
+        if body.metadata.resource_version != self.cm.metadata.resource_version:
+            raise RuntimeError("(409) Conflict")
+        rv = str(int(self.cm.metadata.resource_version) + 1)
+        self.cm = _CM(body.data, rv)
+        self.replaced.append(body)
+        return self.cm
+
+
+def k8s_store(core):
+    store = object.__new__(lr.K8sStore)  # skip in-cluster config
+    store.core = core
+    store._resource_version = None
+    return store
+
+
+def test_k8s_store_needs_only_the_configmap():
+    """No Lease (Argo CD excludes Leases): a ConfigMap alone is enough."""
+    core = FakeCoreV1({"state": closed().to_json()})
+    store = k8s_store(core)
+    assert store.load().breaker == "closed"
+    assert not hasattr(store, "coord")
+
+
+def test_k8s_store_open_when_configmap_missing_or_empty():
+    assert k8s_store(FakeCoreV1(exists=False)).load() is None
+    assert k8s_store(FakeCoreV1(data=None)).load() is None
+    assert k8s_store(FakeCoreV1({"state": "not json"})).load() is None
+
+
+def test_k8s_store_save_uses_resource_version_from_load():
+    core = FakeCoreV1({"state": closed().to_json()})
+    store = k8s_store(core)
+    state = store.load()
+    state.open("test")
+    store.save(state)
+    assert core.replaced[-1].metadata.resource_version == "1"
+    assert lr.State.from_json(core.cm.data["state"]).breaker == "open"
+    store.save(state)  # the store keeps the new resourceVersion
+    assert core.cm.metadata.resource_version == "3"
+
+
+def test_k8s_store_concurrent_write_conflicts():
+    core = FakeCoreV1({"state": closed().to_json()})
+    a, b = k8s_store(core), k8s_store(core)
+    sa, sb = a.load(), b.load()
+    a.save(sa)
+    with pytest.raises(RuntimeError, match="409"):
+        b.save(sb)
+
+
+# --------------------------------------------------------------------------- logging
+
+
+@pytest.fixture
+def own_logging():
+    log = logging.getLogger("lab-remediate")
+    saved = (log.handlers[:], log.level, log.propagate)
+    yield
+    log.handlers[:], log.level, log.propagate = saved[0], saved[1], saved[2]
+
+
+def test_log_lines_are_single_line_json(own_logging):
+    import io
+
+    out = io.StringIO()
+    lr.configure_logging(out)
+    lr.startup_line(FakeStore(None))
+    lines = out.getvalue().splitlines()
+    assert len(lines) == 1
+    record = json.loads(lines[0])
+    assert (record["event"], record["breaker_reason"]) == ("startup", "no-state")
+    assert not logging.getLogger("lab-remediate").propagate

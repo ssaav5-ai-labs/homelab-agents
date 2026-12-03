@@ -19,9 +19,10 @@ this code, not the prompt. The agent decides *what*; this module decides
 - verification after every executed action;
 - one JSON log line per call, which the game-day scorer reads.
 
-The breaker state and the rate-limit history live in a ConfigMap; a Lease
-next to it must exist and is renewed on every write. Both are created by
-GitOps without state, so a fresh install starts with the breaker open.
+The breaker state and the rate-limit history live in one ConfigMap, written
+with its resourceVersion so concurrent writers can't overwrite each other.
+GitOps creates it without state, so a fresh install starts with the breaker
+open. (No Lease: Argo CD excludes Leases by default, so it would never exist.)
 """
 
 from __future__ import annotations
@@ -69,9 +70,7 @@ UNREADY_GRACE = 120  # seconds a pod may be unready before it counts as trouble
 
 STATE_NAMESPACE = os.environ.get("STATE_NAMESPACE", "sre")
 STATE_CONFIGMAP = os.environ.get("STATE_CONFIGMAP", "lab-remediate-state")
-STATE_LEASE = os.environ.get("STATE_LEASE", "lab-remediate-breaker")
 ARGOCD_NAMESPACE = os.environ.get("ARGOCD_NAMESPACE", "argocd")
-IDENTITY = os.environ.get("POD_NAME", "lab-remediate")
 
 
 # --------------------------------------------------------------------------- config
@@ -172,12 +171,13 @@ class Store(Protocol):
 
 
 class K8sStore:
-    """State in a ConfigMap (key ``state``) guarded by a Lease, both in ``sre``.
+    """State in a ConfigMap (key ``state``) in ``sre``.
 
-    ``load`` returns None, meaning breaker open, when either object is
-    missing, unreadable or holds no valid state. ``save`` replaces the
-    ConfigMap with its resourceVersion (optimistic concurrency) and renews
-    the Lease; any failure raises, and the caller refuses the action.
+    ``load`` returns None, meaning breaker open, when the ConfigMap is
+    missing, unreadable or holds no valid state. ``save`` replaces it with
+    the resourceVersion read by ``load`` (optimistic concurrency: a write
+    after someone else's fails with 409); any failure raises, and the caller
+    refuses the action.
     """
 
     def __init__(self) -> None:
@@ -186,12 +186,10 @@ class K8sStore:
 
         k8s_config.load_incluster_config()
         self.core = k8s.CoreV1Api()
-        self.coord = k8s.CoordinationV1Api()
         self._resource_version: str | None = None
 
     def load(self) -> State | None:
         try:
-            self.coord.read_namespaced_lease(STATE_LEASE, STATE_NAMESPACE)
             cm = self.core.read_namespaced_config_map(STATE_CONFIGMAP, STATE_NAMESPACE)
         except Exception as exc:  # noqa: BLE001
             logger.warning(json.dumps({"event": "state-unreadable", "error": str(exc)}))
@@ -219,10 +217,6 @@ class K8sStore:
         )
         cm = self.core.replace_namespaced_config_map(STATE_CONFIGMAP, STATE_NAMESPACE, body)
         self._resource_version = cm.metadata.resource_version
-        lease = self.coord.read_namespaced_lease(STATE_LEASE, STATE_NAMESPACE)
-        lease.spec.holder_identity = IDENTITY
-        lease.spec.renew_time = datetime.now(UTC)
-        self.coord.replace_namespaced_lease(STATE_LEASE, STATE_NAMESPACE, lease)
 
 
 # --------------------------------------------------------------------------- cluster
@@ -565,6 +559,20 @@ def get_cluster() -> Cluster:
     return _cluster
 
 
+def configure_logging(stream: Any = None) -> None:
+    """One JSON object per line on stdout for this server's own log lines.
+
+    FastMCP puts a Rich handler on the root logger, which wraps long lines
+    and adds a timestamp column; the game-day scorer and Loki need the bare
+    JSON, so this logger writes to its own handler and doesn't propagate.
+    """
+    handler = logging.StreamHandler(stream or sys.stdout)
+    handler.setFormatter(logging.Formatter("%(message)s"))
+    logger.handlers[:] = [handler]
+    logger.setLevel(logging.INFO)
+    logger.propagate = False
+
+
 def log_call(record: dict[str, Any]) -> None:
     logger.info(json.dumps(record, sort_keys=True, default=str))
 
@@ -784,7 +792,7 @@ def startup_line(store: Store) -> dict[str, Any]:
 if __name__ == "__main__":
     import uvicorn
 
-    logging.basicConfig(stream=sys.stdout, level=logging.INFO, format="%(message)s")
+    configure_logging()
     if not TOKEN:
         sys.exit("LAB_REMEDIATE_TOKEN is not set")
     startup_line(get_store())
