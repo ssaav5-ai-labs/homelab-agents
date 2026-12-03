@@ -1,4 +1,5 @@
 .runs/
 .env
 *.agekey
-keys.txt__pycache__/
+keys.txt
+__pycache__/
