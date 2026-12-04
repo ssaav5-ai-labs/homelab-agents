@@ -256,6 +256,11 @@ def test_startup_line_reports_open_without_state(caplog):
     assert json.loads(caplog.records[-1].getMessage())["event"] == "startup"
 
 
+def test_startup_line_reports_breaker_threshold(monkeypatch):
+    monkeypatch.setenv("BREAKER_MAX_NAMESPACES", "1")
+    assert lr.startup_line(FakeStore(None))["breaker_max_namespaces"] == 1
+
+
 def test_open_breaker_refuses(env):
     env.store.state = lr.State(breaker="open", breaker_reason="rate-limit: test")
     r = delete()

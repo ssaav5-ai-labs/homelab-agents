@@ -795,6 +795,7 @@ def startup_line(store: Store) -> dict[str, Any]:
         "allowed_namespaces": sorted(allowed_namespaces()),
         "allowed_apps": sorted(allowed_apps()),
         "protected_nodes": sorted(protected_nodes()),
+        "breaker_max_namespaces": max_namespaces_in_trouble(),
     }
     log_call(record)
     return record
