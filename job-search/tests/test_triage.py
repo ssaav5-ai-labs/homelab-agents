@@ -267,6 +267,12 @@ def _run_triage(monkeypatch, backfill: bool, processed: dict):
         return {"score": 40, "why": "w", "title_only": title_only}
 
     class _Lookup:
+        spent_s = 0.0
+        exhausted = False
+
+        def __init__(self, **kw):
+            pass
+
         def find(self, company, title):
             return (("Full ad text", "https://boards.greenhouse.io/x/jobs/1")
                     if processed.get("ad") else ("", ""))
