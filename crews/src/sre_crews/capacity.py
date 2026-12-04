@@ -343,7 +343,9 @@ def compute_report(
 def validate_workloads(report: Report, containers: list[ContainerData]) -> None:
     """Raise if a report row names a workload not present in the fetched data."""
     fetched = {(c.namespace, c.workload) for c in containers}
-    unknown = sorted({(r.namespace, r.workload) for r in report.rows} - fetched)
+    unknown = sorted(
+        {(r.namespace, r.workload) for r in report.rows} - fetched
+    )
     if unknown:
         raise ValueError(f"workload(s) not in fetched Kubernetes data: {unknown}")
 

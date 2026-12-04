@@ -178,7 +178,9 @@ def _prometheus_vector() -> dict:
 
 def test_parse_peaks_grafana_v2_vector_shape():
     payload = _prometheus_vector()
-    peaks = parse_peaks(McpResult(text=json.dumps(payload), structured=payload))
+    peaks = parse_peaks(
+        McpResult(text=json.dumps(payload), structured=payload)
+    )
     assert peaks == {
         ("llm-gateway", "litellm-9bd4dfc66-brxh2", "litellm"): 1039847424,
     }

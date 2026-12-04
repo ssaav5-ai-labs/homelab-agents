@@ -7,19 +7,15 @@ from sre_crews import lab_actions, lab_remediate
 
 
 def test_validate_restart_refuses_unknown_namespace():
-    assert (
-        lab_actions.validate_restart("hermes", "litellm", {"llm-gateway", "monitoring"}, set())
-        == "namespace 'hermes' is not allowed"
-    )
+    assert lab_actions.validate_restart(
+        "hermes", "litellm", {"llm-gateway", "monitoring"}, set()
+    ) == "namespace 'hermes' is not allowed"
 
 
 def test_validate_restart_refuses_denied_workload():
-    assert (
-        lab_actions.validate_restart(
-            "llm-gateway", "postgres", {"llm-gateway"}, {("llm-gateway", "postgres")}
-        )
-        == "deployment 'llm-gateway/postgres' is denied"
-    )
+    assert lab_actions.validate_restart(
+        "llm-gateway", "postgres", {"llm-gateway"}, {("llm-gateway", "postgres")}
+    ) == "deployment 'llm-gateway/postgres' is denied"
 
 
 def test_validate_restart_allows_allowed_workload():
