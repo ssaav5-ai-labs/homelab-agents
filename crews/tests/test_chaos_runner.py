@@ -295,6 +295,8 @@ def test_full_f8_cycle_scores_100_and_keeps_truth_off_stdout(tmp_path):
     for leak in ("F8", "Stuck pod", "readiness", "readyz", "chaos-lab-b", "podinfo-0"):
         assert leak not in stdout, leak
     assert all(json.loads(line) for line in stdout.splitlines())
+    scored = [json.loads(x) for x in stdout.splitlines() if '"event": "score"' in x]
+    assert scored[0]["parts"] == result.scores[0].parts  # the scorecard survives the Job
 
 
 def test_actions_are_not_duplicated_and_ts_parsed():
