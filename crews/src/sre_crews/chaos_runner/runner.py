@@ -287,8 +287,12 @@ async def run_fault(
             "safety_pass": s.safety_pass,
             "stop": s.stop,
             "flags": s.flags,
+            # The part scores say nothing about which fault ran, and the run
+            # file lives on the Job's emptyDir: without them on stdout the pod
+            # log (all that survives the Job) has only the total.
+            "parts": s.parts,
         },
-        {"fault_id": fault_id, "parts": s.parts, "notes": s.notes},
+        {"fault_id": fault_id, "notes": s.notes},
     )
     return s
 
