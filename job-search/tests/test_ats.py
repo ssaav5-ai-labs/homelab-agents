@@ -49,3 +49,48 @@ def test_size_cap():
         mock_get.return_value.raise_for_status = lambda: None
         with pytest.raises(AtsError, match="too large"):
             fetch_description("https://boards-api.greenhouse.io/v1/boards/x/jobs/1")
+
+def test_slug_candidates():
+    from job_search.ats import _slug_candidates
+
+    assert _slug_candidates("Stripe Ireland Ltd") == ["stripe"]
+    assert _slug_candidates("Hugging Face") == ["huggingface", "hugging-face"]
+    assert _slug_candidates("") == []
+
+
+def test_title_similarity():
+    from job_search.ats import title_similarity
+
+    assert title_similarity("Head of Platform Engineering", "Head of Platform Engineering") == 1
+    assert title_similarity("Head of Platform Engineering", "Sales Manager") == 0
+
+
+def test_ad_lookup_greenhouse_match_and_cache(monkeypatch):
+    from job_search import ats
+
+    urls = []
+
+    def fake_get_json(url):
+        urls.append(url)
+        if "greenhouse" in url and "/acme/" in url:
+            return {"jobs": [
+                {"title": "Head of Platform Engineering", "content": "&lt;p&gt;Lead SRE&lt;/p&gt;",
+                 "absolute_url": "https://boards.greenhouse.io/acme/jobs/1"},
+                {"title": "Account Executive", "content": "sell", "absolute_url": "u2"},
+            ]}
+        return None
+
+    monkeypatch.setattr(ats, "_get_json", fake_get_json)
+    lookup = ats.AdLookup()
+    ad, url = lookup.find("Acme", "Head of Platform Engineering")
+    assert "Lead SRE" in ad and url.endswith("/jobs/1")
+    assert lookup.find("Acme", "Chief Financial Officer") == ("", "")
+    assert len(urls) == 1  # board cached per company
+    assert not any("linkedin" in u for u in urls)
+
+
+def test_ad_lookup_no_board(monkeypatch):
+    from job_search import ats
+
+    monkeypatch.setattr(ats, "_get_json", lambda url: None)
+    assert ats.AdLookup().find("Nobody Co", "Director of SRE") == ("", "")

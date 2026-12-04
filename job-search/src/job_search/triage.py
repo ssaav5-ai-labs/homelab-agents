@@ -22,6 +22,7 @@ import time
 from datetime import UTC, datetime, timedelta
 from urllib.parse import urlparse
 
+from .ats import AdLookup
 from .parse import parse_alert as _parse_alert
 from .rules import evaluate_rules
 from .score import score_role as _score_role
@@ -169,7 +170,7 @@ def _extract(msg_bytes: bytes) -> tuple[str, str, str, str, bool, bool]:
 def _shortlist_lines(role, result: dict) -> list[str]:
     return [
         f"### {role.title} at {role.company}",
-        f"- Score: {result.get('score', '?')}/100",
+        f"- Score: {result.get('score', '?')}/100{_basis(result)}",
         f"- Why: {result.get('why', '')}",
         f"- Gaps: {result.get('gaps', '')}",
         f"- URL: {_short_url(role)}",
@@ -218,11 +219,42 @@ def _tier_lines(scored: list, threshold: int, medium: int) -> list[str]:
             where = f" · {role.location}" if role.location else ""
             mark = f" · ⚑ {flag}" if flag else ""
             lines.append(f"- **{result.get('score', '?')}** {role.title} at {role.company}"
-                         f"{where}{mark}")
+                         f"{where}{mark}{_basis(result)}")
             lines.append(f"  - Why: {result.get('why', '')}")
             lines.append(f"  - Source: {role.source} ({role.source_id}) · {_short_url(role)}")
         lines.append("")
     return lines
+
+
+def _title_only_text(role) -> str:
+    lines = [f"Title: {role.title}", f"Company: {role.company}"]
+    if role.location:
+        lines.append(f"Location: {role.location}")
+    return "\n".join(lines)
+
+
+def _score_one(role, lookup: AdLookup) -> dict:
+    """Score on the full ad when one is found (alert text or public ATS), else title-only."""
+    if role.description:
+        return _score_role(role.description, title=role.title)
+    try:
+        ad, url = lookup.find(role.company, role.title)
+    except Exception as exc:  # a lookup failure must never cost the role its score
+        logger.warning("ad lookup failed for %s: %s", role.company, exc)
+        ad, url = "", ""
+    if ad:
+        result = _score_role(f"{role.title} at {role.company}\n\n{ad}", title=role.title)
+        result["ad_url"] = url
+        return result
+    return _score_role(_title_only_text(role), title=role.title, title_only=True)
+
+
+def _basis(result: dict) -> str:
+    if result.get("ad_url"):
+        return f" · full ad: {result['ad_url']}"
+    if result.get("title_only"):
+        return " · title-only"
+    return ""
 
 
 def run() -> None:
@@ -322,12 +354,17 @@ def run() -> None:
     logger.info("kept=%d flagged=%d", len(passed), len(to_score) - len(passed))
 
     scored = []
+    lookup = AdLookup()
+    ads_found = 0
     for role, flag in to_score:
         try:
-            result = _score_role(role.description or f"{role.title} at {role.company}")
+            result = _score_one(role, lookup)
+            if result.get("ad_url"):
+                ads_found += 1
             scored.append((role, result, flag))
         except Exception as exc:
             logger.error("score failed: %s", exc)
+    logger.info("full ads found=%d of %d", ads_found, len(to_score))
 
     scored.sort(key=lambda x: x[1].get("score", 0), reverse=True)
     cap = int(os.environ.get("DAILY_CAP", "5"))
@@ -354,6 +391,8 @@ def run() -> None:
             f"Job links in new emails: {job_links}, parsed roles: {parsed_count}",
             f"Scored: {len(scored)} (high {counts['high']}, medium {counts['medium']}, "
             f"low {counts['low']}; ⚑ = failed a profile rule)",
+            f"Full ads found on public job boards: {ads_found} of {len(scored)} "
+            f"(the rest are scored on title, company and location only)",
             f"Threshold: {threshold}, medium from: {medium}, cap: {cap}",
             "",
         ]
