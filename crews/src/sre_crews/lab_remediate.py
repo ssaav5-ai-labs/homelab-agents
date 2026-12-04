@@ -178,6 +178,11 @@ class K8sStore:
     the resourceVersion read by ``load`` (optimistic concurrency: a write
     after someone else's fails with 409); any failure raises, and the caller
     refuses the action.
+
+    ``save`` changes only ``data``: it keeps the labels and annotations read
+    by ``load``. A replace without them would drop Argo CD's tracking and
+    last-applied annotations, and self-heal would re-sync the ConfigMap after
+    every write.
     """
 
     def __init__(self) -> None:
@@ -187,6 +192,8 @@ class K8sStore:
         k8s_config.load_incluster_config()
         self.core = k8s.CoreV1Api()
         self._resource_version: str | None = None
+        self._labels: dict[str, str] | None = None
+        self._annotations: dict[str, str] | None = None
 
     def load(self) -> State | None:
         try:
@@ -195,6 +202,8 @@ class K8sStore:
             logger.warning(json.dumps({"event": "state-unreadable", "error": str(exc)}))
             return None
         self._resource_version = cm.metadata.resource_version
+        self._labels = dict(cm.metadata.labels) if cm.metadata.labels else None
+        self._annotations = dict(cm.metadata.annotations) if cm.metadata.annotations else None
         raw = (cm.data or {}).get("state")
         if not raw:
             return None
@@ -212,6 +221,8 @@ class K8sStore:
                 name=STATE_CONFIGMAP,
                 namespace=STATE_NAMESPACE,
                 resource_version=self._resource_version,
+                labels=self._labels,
+                annotations=self._annotations,
             ),
             data={"state": state.to_json()},
         )

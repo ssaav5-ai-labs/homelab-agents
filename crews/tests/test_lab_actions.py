@@ -75,21 +75,30 @@ def test_tool_and_annotations():
 
 
 class _Meta:
-    def __init__(self, rv):
+    def __init__(self, rv, labels=None, annotations=None):
         self.resource_version = rv
+        self.labels = labels
+        self.annotations = annotations
+
+
+ARGO_LABELS = {"app.kubernetes.io/instance": "sre-crews"}
+ARGO_ANNOTATIONS = {
+    "argocd.argoproj.io/tracking-id": "sre-crews:/ConfigMap:sre/lab-remediate-state",
+    "kubectl.kubernetes.io/last-applied-configuration": "{}",
+}
 
 
 class _CM:
-    def __init__(self, data, rv):
+    def __init__(self, data, rv, labels=None, annotations=None):
         self.data = data
-        self.metadata = _Meta(rv)
+        self.metadata = _Meta(rv, labels, annotations)
 
 
 class FakeCoreV1:
     """lab-remediate's state ConfigMap, with resourceVersion checks."""
 
     def __init__(self, data=None, exists=True):
-        self.cm = _CM(data, "1") if exists else None
+        self.cm = _CM(data, "1", dict(ARGO_LABELS), dict(ARGO_ANNOTATIONS)) if exists else None
 
     def read_namespaced_config_map(self, name, namespace):
         assert (name, namespace) == ("lab-remediate-state", "sre")
@@ -102,7 +111,8 @@ class FakeCoreV1:
             raise RuntimeError("(404) Not Found")
         if body.metadata.resource_version != self.cm.metadata.resource_version:
             raise RuntimeError("(409) Conflict")
-        self.cm = _CM(body.data, str(int(self.cm.metadata.resource_version) + 1))
+        rv = str(int(self.cm.metadata.resource_version) + 1)
+        self.cm = _CM(body.data, rv, body.metadata.labels, body.metadata.annotations)
         return self.cm
 
     def state(self):
@@ -113,6 +123,7 @@ def store_for(core):
     store = object.__new__(lab_remediate.K8sStore)
     store.core = core
     store._resource_version = None
+    store._labels = store._annotations = None
     return store
 
 
@@ -188,3 +199,10 @@ def test_reset_breaker_tool_returns_json(monkeypatch):
     monkeypatch.setattr(lab_actions, "get_store", lambda: store_for(core))
     out = json.loads(asyncio.run(lab_actions.reset_breaker("ok")))
     assert out["breaker"] == "closed"
+
+
+def test_reset_keeps_configmap_labels_and_annotations():
+    core = FakeCoreV1({"state": open_state().to_json()})
+    lab_actions.close_breaker(store_for(core), "keep metadata")
+    assert core.cm.metadata.labels == ARGO_LABELS
+    assert core.cm.metadata.annotations == ARGO_ANNOTATIONS
