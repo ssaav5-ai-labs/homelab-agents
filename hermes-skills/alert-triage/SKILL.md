@@ -1,7 +1,7 @@
 ---
 name: alert-triage
 description: "Diagnose a Grafana Cloud alert. Route warning and critical alerts to the SRE crew's investigate_alert tool and post its report; fall back to read-only cluster checks when the crew is unavailable. Use when a firing alert arrives via the poller or webhook, or when asked to look at a specific alert."
-version: 0.3.0
+version: 0.3.1
 license: MIT
 metadata:
   hermes:
@@ -73,4 +73,5 @@ If no evidence is found after the checks above, say "I don't know" and list what
 
 - Read-only: never `kubectl delete`, `apply`, `edit`, `patch`, `scale`, `drain`, or `exec`.
 - The crew can only read too; treat its suggested next step as a proposal.
+- Don't consult chaos or game-day docs during an incident (the handbook's chaos pages, homelab-agents' `chaos/` folder). Diagnose from the cluster and the crew's evidence.
 - If something needs a change, say what and why, and stop. Give the human the exact command to run.
