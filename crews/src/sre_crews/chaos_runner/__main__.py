@@ -69,7 +69,25 @@ def dry_run_ports(cfg: RunnerConfig):
     return ports
 
 
+_REQUIRED_ENV = [
+    "GRAFANA_URL",
+    "GRAFANA_TOKEN",
+    "LAB_GATEWAY_URL",
+    "CHAOS_GATEWAY_KEY",
+    "SLACK_HISTORY_TOKEN",
+    "SLACK_CHANNEL_ID",
+]
+
+
 def live_ports():
+    missing = [name for name in _REQUIRED_ENV if not os.environ.get(name)]
+    if missing:
+        missing_str = ", ".join(missing)
+        print(f"refusing --live: missing env vars: {missing_str}", file=sys.stderr)
+        sys.exit(2)
+
+    from sre_crews.inventory import DirectInventory
+
     from . import adapters
 
     class SysClock:
@@ -86,11 +104,11 @@ def live_ports():
         chaos_objects = adapters.K8sChaosObjects()
         alerts = adapters.GrafanaAlerts()
         remediation_log = adapters.K8sRemediationLog()
-        hermes_status = adapters.HermesStatusStub()
-        inventory = adapters.InventoryStub()
-        judge = adapters.JudgeStub()
-        report_source = adapters.ReportSourceStub()
-        slo_status = adapters.SloStatusStub()
+        hermes_status = adapters.HermesStatus.from_env()
+        inventory = DirectInventory.from_env()
+        judge = adapters.GatewayJudge.from_env()
+        report_source = adapters.SlackReportSource.from_env()
+        slo_status = adapters.PromSloStatus.from_env()
 
     return Ports()
 

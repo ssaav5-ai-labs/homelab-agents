@@ -43,8 +43,8 @@ from __future__ import annotations
 import json
 import logging
 from dataclasses import dataclass
-from datetime import datetime, timezone
-from typing import Any
+from datetime import datetime, timedelta, timezone
+from typing import Any, Protocol
 
 import yaml
 
@@ -799,3 +799,178 @@ async def inventory_lab() -> str:
     warnings.extend(ranking_warnings)
 
     return _format_output(rows, ranking, warnings)
+
+
+# ---------------------------------------------------------------------------
+# Direct data source (chaos runner): same parsing and ranking, no MCP sidecars
+# ---------------------------------------------------------------------------
+
+RESIDUE_LOOKBACK = timedelta(days=7)  # matches RESTART_QUERY's [7d]
+
+
+class InventorySource(Protocol):
+    """Where rank_faults gets its data. Shapes match what the MCP path parses."""
+
+    def k8s_list(self, api_version: str, kind: str) -> Any:
+        """``{"items": [...]}`` of plain dicts, as the kubernetes MCP server returns."""
+        ...
+
+    def prom(self, expr: str, at: datetime | None = None) -> list[dict[str, Any]]:
+        """Instant query: the ``data.result`` series list. Raises on failure."""
+        ...
+
+
+def _series_result(series: list[dict[str, Any]]) -> McpResult:
+    # The MCP parsers accept a bare series list as structured content.
+    return McpResult(text="", structured=series)
+
+
+def subtract_restarts(
+    total: dict[tuple[str, str], int],
+    windows_counts: list[dict[tuple[str, str], int]],
+) -> dict[tuple[str, str], int]:
+    """``total`` minus each window's counts per key, floored at 0."""
+    result = dict(total)
+    for counts in windows_counts:
+        for key, count in counts.items():
+            if key in result:
+                result[key] = max(0, result[key] - count)
+    return result
+
+
+def _window_restart_query(start: datetime, end: datetime) -> str:
+    seconds = max(1, int((end - start).total_seconds()))
+    return (
+        "sum by (namespace, pod) (increase(kube_pod_container_status_restarts_total"
+        f'{{cluster="homelab"}}[{seconds}s]))'
+    )
+
+
+def _residue_free_restarts(
+    source: InventorySource,
+    pod_to_wl: dict[tuple[str, str], tuple[str, str]],
+    exclude_windows: list[tuple[datetime, datetime]],
+    now: datetime,
+) -> dict[tuple[str, str], int] | None:
+    """7-day restarts per workload minus those inside the runner's own fault windows.
+
+    None (restarts unknown) if any query fails: counting the runner's own
+    residue would steer it back to the faults it already injected.
+    """
+    try:
+        total = _parse_restarts(_series_result(source.prom(RESTART_QUERY, now)), pod_to_wl)
+        windows_counts = [
+            _parse_restarts(
+                _series_result(source.prom(_window_restart_query(start, end), end)), pod_to_wl
+            )
+            for start, end in exclude_windows
+            if end > now - RESIDUE_LOOKBACK and end > start
+        ]
+    except Exception as exc:  # noqa: BLE001
+        logger.warning("restarts query failed: %s", type(exc).__name__)
+        return None
+    return subtract_restarts(total, windows_counts)
+
+
+async def rank_faults(
+    source: InventorySource,
+    exclude_windows: list[tuple[datetime, datetime]],
+    now: datetime | None = None,
+) -> list[FaultRankingEntry]:
+    """Rank catalog faults like inventory_lab, from ``source``, without the runner's residue."""
+    now = now or datetime.now(timezone.utc)  # noqa: UP017
+    try:
+        rs_owner = parse_replicasets(source.k8s_list("apps/v1", "ReplicaSet"))
+        pod_to_wl, nodes_per_wl, limits_per_wl = _map_pods_to_workloads(
+            source.k8s_list("v1", "Pod"), rs_owner
+        )
+        workloads: list[WorkloadInventoryRow] = []
+        for kind, parse in (
+            ("Deployment", _parse_deployment),
+            ("StatefulSet", _parse_statefulset),
+            ("DaemonSet", _parse_daemonset),
+        ):
+            for item in _as_items(source.k8s_list("apps/v1", kind)):
+                row = parse(item)
+                if row:
+                    workloads.append(row)
+    except Exception as exc:  # noqa: BLE001
+        raise InventoryUnavailable(f"k8s ({type(exc).__name__})") from exc
+    if not workloads:
+        raise InventoryUnavailable("k8s (no workloads)")
+
+    try:
+        pdbs, pdb_ok = _parse_pdbs(source.k8s_list("policy/v1", "PodDisruptionBudget")), True
+    except Exception as exc:  # noqa: BLE001
+        logger.warning("PDB fetch failed: %s", type(exc).__name__)
+        pdbs, pdb_ok = [], False
+
+    try:
+        peaks = parse_peaks(_series_result(source.prom(PEAK_QUERY, now)))
+    except Exception as exc:  # noqa: BLE001
+        logger.warning("peaks query failed: %s", type(exc).__name__)
+        peaks = {}
+
+    restarts = _residue_free_restarts(source, pod_to_wl, exclude_windows, now)
+
+    catalog = _load_catalog()
+    excluded_nodes = (catalog.get("exclusions") or {}).get("nodes") or []
+    rows = _build_rows(
+        workloads, pdbs, pdb_ok, peaks, restarts, nodes_per_wl, limits_per_wl, excluded_nodes
+    )
+    ranking, _warnings = _rank_faults(catalog, rows)
+    return ranking
+
+
+class _KubernetesPromSource:
+    """InventorySource over a kubernetes ApiClient and the runner's PromClient."""
+
+    _LISTS = {
+        "Deployment": ("AppsV1Api", "list_deployment_for_all_namespaces"),
+        "StatefulSet": ("AppsV1Api", "list_stateful_set_for_all_namespaces"),
+        "DaemonSet": ("AppsV1Api", "list_daemon_set_for_all_namespaces"),
+        "ReplicaSet": ("AppsV1Api", "list_replica_set_for_all_namespaces"),
+        "Pod": ("CoreV1Api", "list_pod_for_all_namespaces"),
+        "PodDisruptionBudget": ("PolicyV1Api", "list_pod_disruption_budget_for_all_namespaces"),
+    }
+
+    def __init__(self, api_client: Any, prom: Any) -> None:
+        self._api = api_client
+        self._prom = prom
+
+    def k8s_list(self, api_version: str, kind: str) -> Any:
+        from kubernetes import client as k8s
+
+        if kind not in self._LISTS:
+            raise ValueError(f"unsupported kind {kind}")
+        api_name, method = self._LISTS[kind]
+        result = getattr(getattr(k8s, api_name)(self._api), method)()
+        # sanitize gives the camelCase API dicts the MCP server returns.
+        return {"items": [self._api.sanitize_for_serialization(i) for i in result.items]}
+
+    def prom(self, expr: str, at: datetime | None = None) -> list[dict[str, Any]]:
+        return self._prom.query(expr, at)
+
+
+class DirectInventory:
+    """The runner's Inventory port: fault ids, best first; [] means keep config order."""
+
+    def __init__(self, source: InventorySource) -> None:
+        self._source = source
+
+    @classmethod
+    def from_env(cls) -> DirectInventory:
+        from kubernetes import client as k8s
+
+        from .chaos_runner.adapters import PromClient, load_kube
+
+        load_kube()
+        return cls(_KubernetesPromSource(k8s.ApiClient(), PromClient.from_env()))
+
+    async def rank(self, exclude_windows: list[tuple[datetime, datetime]]) -> list[str]:
+        try:
+            ranking = await rank_faults(self._source, exclude_windows)
+        except Exception as exc:  # noqa: BLE001
+            logger.warning("inventory ranking failed: %s", exc)
+            return []
+        return list(dict.fromkeys(e.fault_id for e in ranking))
