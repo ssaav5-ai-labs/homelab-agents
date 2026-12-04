@@ -9,6 +9,7 @@ from crewai import Agent, Crew, Process, Task
 
 from .llm import make_llm
 from .tools import find_runbook_tool, grafana_mcp, k8s_mcp
+from .trace import episode_key, trace_investigation
 
 MAX_VALUE_LEN = 500
 
@@ -145,5 +146,6 @@ def build_crew(alert: dict[str, Any]) -> Crew:
 
 async def investigate_alert(alert: dict[str, Any]) -> str:
     crew = build_crew(alert)
-    result = await crew.kickoff_async()
+    with trace_investigation(episode_key(alert)):
+        result = await crew.kickoff_async()
     return str(result)

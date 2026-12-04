@@ -25,8 +25,11 @@ from .capacity import weekly_capacity_report as _weekly_capacity_report
 from .inventory import inventory_lab as _inventory_lab
 from .investigate import investigate_alert as _investigate_alert
 from .tools import find_runbook as _find_runbook
+from .trace import configure_trace_logging
 
 logger = logging.getLogger("sre-crews")
+
+configure_trace_logging()
 
 TOKEN = os.environ["CREWS_MCP_TOKEN"]
 
