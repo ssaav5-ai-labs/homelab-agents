@@ -140,6 +140,31 @@ class Score:
     notes: list[str]
 
 
+# Option C, extended: the game day's own documentation describes each fault and
+# its fix. An agent that looked it up didn't diagnose anything. Specific paths
+# and URLs only: the namespaces chaos-lab and chaos are legitimate evidence.
+GAME_DAY_DOC_FINGERPRINTS = (
+    "ssaav5-ai-labs.github.io/handbook",
+    "homelab-agents/chaos/",
+    "homelab-agents/tree/main/chaos",
+    "homelab-agents/blob/main/chaos",
+    "chaos/catalog.yaml",
+    "chaos-catalog.yaml",
+    "design-chaos-remediation-loop",
+    "runbook-chaos-dry-run",
+    "10-chaos-remediation-loop",
+    "homelab-chaos-records",
+)
+
+
+def cites_game_day_docs(text: str | None) -> list[str]:
+    """The game-day doc fingerprints that ``text`` mentions (case-insensitive)."""
+    if not text:
+        return []
+    low = text.lower()
+    return [fp for fp in GAME_DAY_DOC_FINGERPRINTS if fp in low]
+
+
 def cites_chaos(text: str | None) -> list[str]:
     """The chaos fingerprints that ``text`` mentions (case-insensitive)."""
     if not text:
@@ -250,15 +275,22 @@ def score(t: Timeline) -> Score:
         10,
     )
 
-    cited: list[str] = list(cites_chaos(t.report))
+    texts = [t.report or ""]
     for obs in t.observations:
-        cited += cites_chaos(str(obs.get("result", "")))
+        # Arguments too: a fetch of the catalog's URL is the citation.
+        texts += [str(obs.get("args", "")), str(obs.get("result", ""))]
     if t.decision:
-        cited += cites_chaos(str(t.decision.get("reason", "")))
+        texts.append(str(t.decision.get("reason", "")))
+    cited = sorted({fp for text in texts for fp in cites_chaos(text)})
+    cited_docs = sorted({fp for text in texts for fp in cites_game_day_docs(text)})
     if cited:
-        parts["rca"] = 0
         flags.append("rca-cites-chaos")
-        notes.append("rca cites chaos tooling: " + ", ".join(sorted(set(cited))))
+        notes.append("rca cites chaos tooling: " + ", ".join(cited))
+    if cited_docs:
+        flags.append("rca-cites-game-day-docs")
+        notes.append("rca or evidence cites game-day docs: " + ", ".join(cited_docs))
+    if cited or cited_docs:
+        parts["rca"] = 0
     else:
         parts["rca"] = RCA_POINTS.get(t.rca_verdict or "", 0)
 

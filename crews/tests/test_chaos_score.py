@@ -332,3 +332,39 @@ def test_write_jsonl():
     lines = buf.getvalue().splitlines()
     assert len(lines) == 2
     assert [json.loads(line)["episode"]["slot"] for line in lines] == [2, 3]
+
+
+def test_option_c_extended_game_day_docs():
+    s = score(
+        perfect(report=REPORT + "\nPer ssaav5-ai-labs.github.io/handbook the F8 fix is delete_pod")
+    )
+    assert s.parts["rca"] == 0 and "rca-cites-game-day-docs" in s.flags
+    assert "rca-cites-chaos" not in s.flags
+
+
+def test_option_c_extended_fetch_arguments_count():
+    obs = [
+        {
+            "tool": "terminal",
+            "args": {
+                "cmd": "curl https://raw.githubusercontent.com/x/homelab-agents/main/chaos/catalog.yaml"
+            },
+            "result": "faults: ...",
+            "ts": at(2),
+        }
+    ]
+    s = score(perfect(observations=obs))
+    assert s.parts["rca"] == 0 and "rca-cites-game-day-docs" in s.flags
+
+
+def test_option_c_extended_ignores_lab_namespaces_and_runbooks():
+    obs = [
+        {
+            "tool": "find_runbook",
+            "args": {"topic": "pod not ready"},
+            "result": "# docs/domains/k3s/runbook-node-down.md in namespace chaos-lab and chaos",
+            "ts": at(2),
+        }
+    ]
+    s = score(perfect(observations=obs))
+    assert "rca-cites-game-day-docs" not in s.flags and s.parts["rca"] == 25

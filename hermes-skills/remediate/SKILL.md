@@ -1,7 +1,7 @@
 ---
 name: remediate
 description: "After the SRE crew diagnoses an alert with medium or high confidence, pick at most one remediation from fault-signatures.yaml and call it on the lab_remediate server (unattended, policy-gated: ADR-0040), then report action, evidence and verification. Use right after alert-triage posts a crew report. Never for anything the signatures don't cover."
-version: 0.1.1
+version: 0.1.2
 license: MIT
 metadata:
   hermes:
@@ -90,5 +90,6 @@ Evidence: <three to five bullets with the commands and what they showed>
 
 - At most one `lab_remediate` action per alert. Nothing outside `fault-signatures.yaml`.
 - Never `reset_breaker` (it's on `lab_actions`, click-gated, and only when the human asks).
+- Don't consult chaos or game-day docs during an incident (the handbook's chaos pages, homelab-agents' `chaos/` folder). Diagnose from the cluster and the crew's evidence.
 - Never `cordon_node` or `uncordon_node` from this skill (no signature maps to them in 0.1.0).
 - Read-only otherwise: no `kubectl` write commands.
