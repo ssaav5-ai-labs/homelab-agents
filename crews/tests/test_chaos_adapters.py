@@ -178,6 +178,38 @@ class TestHermesStatus:
     def test_no_pods_returns_false(self):
         assert not _rr(HermesStatus(_FakeCoreV1Api()).lab_remediate_connected())
 
+    DEGRADED = (
+        "2026-12-04 16:25:42,284 WARNING tools.mcp_tool: MCP server 'lab_remediate' "
+        "keepalive failed, triggering reconnect (state: connected \u2192 degraded): "
+        "MCPError: Session not found\n"
+        "2026-12-04 16:25:42,285 WARNING tools.mcp_tool: MCP server 'lab_remediate': "
+        "connection marked suspect (keepalive failed: MCPError: Session not found); "
+        "next call will health-check it\n"
+    )
+
+    class _ByNamespace(_FakeCoreV1Api):
+        def __init__(self, hermes_pods, sre_pods, logs):
+            super().__init__(hermes_pods, logs)
+            self._sre = sre_pods
+
+        def list_namespaced_pod(self, namespace, label_selector=None):
+            if namespace == "sre":
+                assert label_selector == "app=lab-remediate"
+                return _FakeList(self._sre)
+            return _FakeList(self._pods)
+
+    def test_degraded_counts_while_lab_remediate_ready(self):
+        api = self._ByNamespace([_FakePod()], [_FakePod("lr")], self.DEGRADED)
+        assert _rr(HermesStatus(api).lab_remediate_connected())
+
+    def test_degraded_with_lab_remediate_not_ready_returns_false(self):
+        api = self._ByNamespace([_FakePod()], [_FakePod("lr", ready=False)], self.DEGRADED)
+        assert not _rr(HermesStatus(api).lab_remediate_connected())
+
+    def test_degraded_with_no_lab_remediate_pod_returns_false(self):
+        api = self._ByNamespace([_FakePod()], [], self.DEGRADED)
+        assert not _rr(HermesStatus(api).lab_remediate_connected())
+
 
 # ---------------------------------------------------------------------------
 # Report parsing

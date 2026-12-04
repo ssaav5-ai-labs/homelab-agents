@@ -125,6 +125,12 @@ class HermesStatus:
 
         if last_state == "connected":
             return True
+        if last_state == "degraded":
+            # A keepalive miss (e.g. lab-remediate rolled) leaves Hermes "degraded"
+            # until its next call health-checks and reconnects; nothing logs in
+            # between. Count it only while lab-remediate itself is Ready. "parked"
+            # (reconnects exhausted) stays False.
+            return self._lab_remediate_ready()
         if last_state is not None:
             return False
 
@@ -141,6 +147,20 @@ class HermesStatus:
                 if age_s >= 120:
                     return True
         return False
+
+    def _lab_remediate_ready(self) -> bool:
+        try:
+            pods = self._core.list_namespaced_pod("sre", label_selector="app=lab-remediate").items
+        except Exception as exc:  # noqa: BLE001
+            logger.warning("lab-remediate pod list failed: %s", type(exc).__name__)
+            return False
+        return any(_pod_ready(p) for p in pods)
+
+
+def _pod_ready(pod: Any) -> bool:
+    return pod.status.phase == "Running" and any(
+        c.type == "Ready" and c.status == "True" for c in (pod.status.conditions or [])
+    )
 
 
 # ---------------------------------------------------------------------------
