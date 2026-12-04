@@ -260,7 +260,19 @@ def _run_triage(monkeypatch, backfill: bool, processed: dict):
     monkeypatch.setattr(triage, "read_roles", lambda: [])
     monkeypatch.setattr(triage, "evaluate_rules",
                         lambda recs: [(r, "location: London") for r in recs])
-    monkeypatch.setattr(triage, "_score_role", lambda text: {"score": 40, "why": "w"})
+    calls = processed.setdefault("calls", [])
+
+    def _fake_score(text, title="", title_only=False):
+        calls.append((text, title, title_only))
+        return {"score": 40, "why": "w", "title_only": title_only}
+
+    class _Lookup:
+        def find(self, company, title):
+            return (("Full ad text", "https://boards.greenhouse.io/x/jobs/1")
+                    if processed.get("ad") else ("", ""))
+
+    monkeypatch.setattr(triage, "_score_role", _fake_score)
+    monkeypatch.setattr(triage, "AdLookup", _Lookup)
     monkeypatch.setattr(triage, "write_digest_and_state",
                         lambda name, content, state: written.update(name=name, content=content,
                                                                     state=state) or "sha")
@@ -298,3 +310,36 @@ def test_since_days_env(monkeypatch):
     assert _since_days() == 2
     monkeypatch.setenv("TRIAGE_SINCE_DAYS", "30")
     assert _since_days() == 30
+
+
+def test_triage_scores_title_only_when_no_ad(monkeypatch):
+    processed: dict = {}
+    written, _ = _run_triage(monkeypatch, backfill=True, processed=processed)
+    assert processed["calls"] and all(c[2] for c in processed["calls"])
+    assert all(c[0].startswith("Title: ") and c[1] for c in processed["calls"])
+    assert "· title-only" in written["content"]
+    assert "Full ads found on public job boards: 0 of" in written["content"]
+
+
+def test_triage_scores_full_ad_when_found(monkeypatch):
+    processed: dict = {"ad": True}
+    written, _ = _run_triage(monkeypatch, backfill=True, processed=processed)
+    assert processed["calls"] and not any(c[2] for c in processed["calls"])
+    assert all("Full ad text" in c[0] for c in processed["calls"])
+    assert "full ad: https://boards.greenhouse.io/x/jobs/1" in written["content"]
+    assert "title-only" not in written["content"].split("## All scored roles")[1]
+
+
+def test_score_one_survives_lookup_error(monkeypatch):
+    from job_search import triage
+    from job_search.parse import RoleRecord
+
+    class _Boom:
+        def find(self, company, title):
+            raise RuntimeError("proxy down")
+
+    monkeypatch.setattr(triage, "_score_role",
+                        lambda text, title="", title_only=False: {"score": 1,
+                                                                  "title_only": title_only})
+    role = RoleRecord(title="Head of SRE", company="Acme", location="Dublin")
+    assert triage._score_one(role, _Boom())["title_only"] is True

@@ -262,3 +262,29 @@ def test_score_role_error_on_empty_content(monkeypatch):
     )
     with pytest.raises(ScoreError):
         score_role("some ad")
+
+def test_title_only_prompt_and_no_dealbreakers(monkeypatch):
+    from job_search.score import build_prompt, score_role
+
+    assert "No job ad text is available" in build_prompt("Title: X", title_only=True)
+    assert "No job ad text is available" not in build_prompt("ad")
+    monkeypatch.setattr(
+        "job_search.score.read_profile",
+        lambda: {"dealbreaker_cap": 40, "target_titles": ["Platform"],
+                 "target_seniority": ["Head"]},
+    )
+    monkeypatch.setattr(
+        "job_search.score._llm_call_with_backoff",
+        lambda prompt: (json.dumps({
+            "criteria": {k: {"value": "yes", "quote": "title"} for k in (
+                "scope_platform_sre", "people_leadership", "strategy_ownership",
+                "remote", "ai_ml_scope")},
+            "dealbreakers": {"ic_with_manager_title": "yes Head title"},
+            "why": "w", "gaps": "full ad not available", "must_ask": "q",
+        }), {"finish_reason": "stop"}),
+    )
+    result = score_role("Title: Head of Platform", title="Head of Platform",
+                        title_only=True)
+    assert result["title_only"] is True
+    assert result["dealbreakers"] == {}
+    assert result["score"] > 40

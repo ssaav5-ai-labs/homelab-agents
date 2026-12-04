@@ -5,7 +5,7 @@ Job-search MCP server and drafting crew for Hermes. Part of the [homelab-gitops]
 ## What it does
 
 - **MCP server** (`job_search.server`) — streamable HTTP on `:8000/mcp`, bearer token auth
-- **Daily triage** (`job_search.triage`) — CronJob entry point: IMAP → parse → rules → score → digest
+- **Daily triage** (`job_search.triage`) — CronJob entry point: IMAP → parse → rules → full-ad lookup on public Greenhouse/Lever/Ashby boards (never LinkedIn) → score (full ad, or title-only when none is found) → digest
 - **Drafting crew** — Analyst → Writer → Checker (CrewAI, sequential, no memory)
 
 ## Tools

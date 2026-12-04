@@ -91,6 +91,26 @@ Ad:
 ```"""
 
 
+TITLE_ONLY_NOTE = """No job ad text is available for this role, only its title, company and
+location (from a job-alert email). Score it on those alone:
+- Infer each criterion from the title and location when they give a clear hint, for
+  example "Head of Platform Engineering" -> scope yes, people_leadership yes,
+  strategy_ownership partial; "Remote" or a city in Ireland -> remote yes or partial;
+  an onsite city outside Ireland -> remote no; "AI", "ML" or "LLM" in the title ->
+  ai_ml_scope yes.
+- Use "unknown" only when the title, company and location give no hint at all.
+- Quote the title or location as evidence.
+- Never trigger a deal-breaker from a title alone: answer "no" for every deal-breaker.
+- In "gaps", say the full ad was not available.
+
+"""
+
+
+def build_prompt(ad_text: str, title_only: bool = False) -> str:
+    prompt = CRITERIA_PROMPT.format(ad_text=ad_text[:AD_CAP])
+    return TITLE_ONLY_NOTE + prompt if title_only else prompt
+
+
 class ScoreError(RuntimeError):
     """Raised when the scorer cannot produce a valid result."""
 
@@ -282,9 +302,10 @@ def _llm_call_with_backoff(prompt: str) -> tuple[str, dict]:
     return "", last_diag
 
 
-def score_role(ad_text: str, title: str = "") -> dict:
+def score_role(ad_text: str, title: str = "", title_only: bool = False) -> dict:
+    """Score a role. ``title_only`` means ad_text is just title/company/location."""
     profile = read_profile()
-    prompt = CRITERIA_PROMPT.format(ad_text=ad_text[:AD_CAP])
+    prompt = build_prompt(ad_text, title_only)
 
     for attempt in range(2):
         raw, diag = _llm_call_with_backoff(prompt)
@@ -294,6 +315,8 @@ def score_role(ad_text: str, title: str = "") -> dict:
                 criteria = data.get("criteria", {})
                 if isinstance(criteria, dict):
                     dealbreakers = data.get("dealbreakers", {}) or {}
+                    if title_only:
+                        dealbreakers = {}
                     score = _compute_score(dict(criteria), dict(dealbreakers), title, profile)
                     return {
                         "score": score,
@@ -303,6 +326,7 @@ def score_role(ad_text: str, title: str = "") -> dict:
                         "criteria": dict(criteria),
                         "dealbreakers": dict(dealbreakers),
                         "seniority_fit": title,
+                        "title_only": title_only,
                     }
             logger.warning(
                 "score_role attempt %d: invalid JSON (raw_len=%d, finish=%s, "
@@ -323,7 +347,7 @@ def score_role(ad_text: str, title: str = "") -> dict:
 
 def score_role_with_raw(ad_text: str, title: str = "") -> tuple[dict, str]:
     profile = read_profile()
-    prompt = CRITERIA_PROMPT.format(ad_text=ad_text[:AD_CAP])
+    prompt = build_prompt(ad_text)
 
     for attempt in range(2):
         raw, diag = _llm_call_with_backoff(prompt)
