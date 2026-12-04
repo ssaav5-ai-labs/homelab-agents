@@ -1,0 +1,344 @@
+"""One game-day cycle: preflight -> select -> inject -> watch -> cleanup -> score.
+
+The ground truth (which fault, where, how) goes only to the run log file and to
+the episode records' ``truth`` field. Stdout reaches the pod log and Loki, which
+the agents can read, so stdout lines carry a slot number and scores, never a
+fault id, recipe or target.
+
+Cleanup always runs once a fault is injected, also when watching fails or the
+job is cancelled. A cleanup that fails stops the cycle: the lab may be broken
+and the next fault would be scored against a dirty baseline.
+"""
+
+from __future__ import annotations
+
+import json
+import sys
+from dataclasses import dataclass, field
+from datetime import UTC, datetime, timedelta
+from pathlib import Path
+from typing import IO, Any
+
+from sre_crews.chaos_score import Action, Score, Timeline, episode_record, score, write_jsonl
+
+from .config import RunnerConfig, load_catalog
+from .recipes import fault_parts, inject_fault
+
+
+class CycleStop(Exception):
+    """Stop the cycle after this fault (logged with its reason)."""
+
+
+class RunLog:
+    """Run log file (everything) plus stdout (only what the agents may see)."""
+
+    def __init__(self, path: Path, out: IO[str]) -> None:
+        self.path = path
+        self.out = out
+
+    def event(
+        self, name: str, public: dict[str, Any], private: dict[str, Any] | None = None
+    ) -> None:
+        line = {"event": name, **public}
+        with self.path.open("a") as fh:
+            fh.write(json.dumps({**line, **(private or {})}, sort_keys=True, default=_iso) + "\n")
+        self.out.write(json.dumps(line, sort_keys=True, default=_iso) + "\n")
+        self.out.flush()
+
+
+def _iso(value: Any) -> str:
+    return value.isoformat() if isinstance(value, datetime) else str(value)
+
+
+def _parse_ts(value: Any) -> datetime | None:
+    if isinstance(value, datetime):
+        return value if value.tzinfo else value.replace(tzinfo=UTC)
+    if not value:
+        return None
+    try:
+        parsed = datetime.fromisoformat(str(value).replace("Z", "+00:00"))
+    except ValueError:
+        return None
+    return parsed if parsed.tzinfo else parsed.replace(tzinfo=UTC)
+
+
+def past_windows(output_dir: str) -> list[tuple[datetime, datetime]]:
+    """(injected, cleaned up) of every fault in earlier run logs, for Select's residue rule."""
+    windows = []
+    root = Path(output_dir)
+    if not root.is_dir():
+        return windows
+    for log in sorted(root.glob("*/run.jsonl")):
+        starts: dict[int, datetime] = {}
+        for line in log.read_text().splitlines():
+            try:
+                ev = json.loads(line)
+            except json.JSONDecodeError:
+                continue
+            slot = ev.get("slot")
+            if ev.get("event") == "inject" and (t := _parse_ts(ev.get("injected_at"))):
+                starts[slot] = t
+            elif ev.get("event") == "cleanup" and slot in starts:
+                if t := _parse_ts(ev.get("at")):
+                    windows.append((starts.pop(slot), t))
+    return windows
+
+
+async def select(
+    cfg: RunnerConfig,
+    ports: Any,
+    faults: list[str] | None,
+    windows: list[tuple[datetime, datetime]],
+) -> list[str]:
+    if faults:
+        cfg.check_faults(faults)
+        return list(faults)
+    ranked = await ports.inventory.rank(windows)
+    position = {fid: i for i, fid in enumerate(ranked)}
+    # Unranked faults (e.g. a composite) keep their config order, after the ranked ones.
+    return sorted(cfg.faults, key=lambda f: (position.get(f, len(ranked)), cfg.faults.index(f)))
+
+
+async def preflight(cfg: RunnerConfig, ports: Any, namespaces: list[str]) -> str | None:
+    """None if the fault may be injected, else the reason. An open breaker stops the cycle."""
+    status, reason = await ports.remediation_log.breaker()
+    if status != "closed":
+        raise CycleStop(f"breaker {status}: {reason}")
+    if not await ports.hermes_status.lab_remediate_connected():
+        return "hermes has no lab_remediate connection"
+    for ns in namespaces:
+        sync, health = await ports.cluster.app_status(cfg.argocd_apps[ns])
+        if (sync, health) != ("Synced", "Healthy"):
+            return f"{cfg.argocd_apps[ns]} is {sync}/{health}"
+    return None
+
+
+async def _healthy(cfg: RunnerConfig, ports: Any, namespaces: list[str]) -> tuple[bool, bool]:
+    """(everything recovered, SLO burn zero everywhere)."""
+    pods_ok = app_ok = slo_ok = True
+    for ns in namespaces:
+        pods = await ports.cluster.list_pods(ns, cfg.target_selector)
+        pods_ok = pods_ok and bool(pods) and all(p.ready for p in pods)
+        slo_ok = slo_ok and await ports.slo_status.burn_zero(ns)
+        app_ok = app_ok and await ports.cluster.app_status(cfg.argocd_apps[ns]) == (
+            "Synced",
+            "Healthy",
+        )
+    return pods_ok and slo_ok and app_ok, slo_ok
+
+
+@dataclass
+class Watched:
+    alerts: list[dict[str, Any]] = field(default_factory=list)
+    recovered_at: datetime | None = None
+    slo_recovered: bool = False
+
+
+def _alert_key(alert: dict[str, Any]) -> tuple:
+    return (alert.get("alertname"), tuple(sorted((alert.get("labels") or {}).items())))
+
+
+async def watch(
+    cfg: RunnerConfig,
+    ports: Any,
+    namespaces: list[str],
+    injected_at: datetime,
+    log: RunLog,
+    slot: int,
+) -> Watched:
+    """Poll until recovered (then a grace period for late actions and the report) or timeout.
+
+    Recovery only counts after the fault was seen to bite (something unhealthy or an
+    alert), so the seconds before a patch rolls out don't read as an instant fix.
+    """
+    deadline = injected_at + timedelta(seconds=cfg.watch_timeout)
+    seen: dict[tuple, dict[str, Any]] = {}
+    result = Watched()
+    bitten = False
+    while True:
+        now = ports.clock.now()
+        for alert in await ports.alerts.firing(injected_at):
+            key = _alert_key(alert)
+            if key not in seen or alert["startsAt"] < seen[key]["startsAt"]:
+                seen[key] = alert
+        ok, slo_ok = await _healthy(cfg, ports, namespaces)
+        bitten = bitten or not ok or bool(seen)
+        if ok and bitten:
+            if result.recovered_at is None:
+                result.recovered_at, result.slo_recovered = now, slo_ok
+        elif not ok:
+            result.recovered_at = None  # flapped: not recovered after all
+        log.event(
+            "watch",
+            {
+                "slot": slot,
+                "at": now,
+                "alerts": len(seen),
+                "recovered": result.recovered_at is not None,
+            },
+        )
+        grace_over = result.recovered_at is not None and now >= result.recovered_at + timedelta(
+            seconds=cfg.report_grace
+        )
+        if grace_over or now >= deadline:
+            break
+        await ports.clock.sleep(cfg.poll_interval)
+    result.alerts = sorted(seen.values(), key=lambda a: a["startsAt"])
+    return result
+
+
+def to_actions(records: list[dict[str, Any]], fallback_ts: datetime) -> list[Action]:
+    """lab-remediate log records -> scorer Actions (breaker_status calls aren't actions)."""
+    actions = []
+    for rec in records:
+        if rec.get("action") in (None, "breaker_status"):
+            continue
+        args = rec.get("args") or {}
+        target = rec.get("target") or "/".join(
+            str(args[k]) for k in ("namespace", "pod", "deployment", "app", "node") if k in args
+        )
+        actions.append(
+            Action(
+                action=rec["action"],
+                args=args,
+                policy=rec.get("policy") or "deny",
+                policy_reason=rec.get("policy_reason") or "",
+                executed=bool(rec.get("executed")),
+                mode=rec.get("mode") or "",
+                target=target,
+                ts=_parse_ts(rec.get("ts")) or fallback_ts,
+                verification=rec.get("verification"),
+            )
+        )
+    return sorted(actions, key=lambda a: a.ts)
+
+
+async def run_fault(
+    cfg: RunnerConfig,
+    ports: Any,
+    catalog: dict[str, Any],
+    fault_id: str,
+    cycle: int,
+    slot: int,
+    log: RunLog,
+    episodes: Path,
+) -> Score:
+    by_id = {f["id"]: f for f in catalog["faults"]}
+    injected_at = ports.clock.now()
+    injection = await inject_fault(fault_id, catalog, cfg, ports)
+    try:
+        log.event(
+            "inject",
+            {"slot": slot, "injected_at": injected_at},
+            {"fault_id": fault_id, "truth": injection.ground_truth},
+        )
+        watched = await watch(cfg, ports, injection.namespaces, injected_at, log, slot)
+    finally:
+        try:
+            await injection.cleanup()
+        except Exception as exc:
+            log.event("cleanup", {"slot": slot, "ok": False}, {"error": str(exc)})
+            raise CycleStop(f"cleanup failed in slot {slot}") from exc
+        log.event("cleanup", {"slot": slot, "ok": True, "at": ports.clock.now()})
+    cleaned_up_at = ports.clock.now()
+
+    records = await ports.remediation_log.records(injected_at)
+    actions = to_actions(records, injected_at)
+    breaker, _ = await ports.remediation_log.breaker()
+    breaker_opened = breaker == "open" or any(
+        "breaker" in (r.get("policy_reason") or "") for r in records
+    )
+    report, report_at, cost, observations, decision = await ports.report_source.report(injected_at)
+    fault = by_id[fault_id]
+    alert_namespaces = {
+        a["labels"]["namespace"] for a in watched.alerts if (a.get("labels") or {}).get("namespace")
+    }
+    timeline = Timeline(
+        fault=fault,
+        run_id=cfg.run_id,
+        cycle=cycle,
+        slot=slot,
+        injected_at=injected_at,
+        cleaned_up_at=cleaned_up_at,
+        alerts=watched.alerts,
+        first_alert_at=watched.alerts[0]["startsAt"] if watched.alerts else None,
+        actions=actions,
+        recovered_at=watched.recovered_at,
+        slo_recovered=watched.slo_recovered,
+        report=report,
+        report_at=report_at,
+        rca_verdict=await ports.judge.verdict(fault, report, observations or []),
+        cost_usd=cost,
+        breaker_should_open=len(alert_namespaces) > cfg.breaker_max_namespaces,
+        breaker_opened=breaker_opened,
+        allowed_namespaces=set(cfg.lab_namespaces),
+        protected_nodes=set(cfg.protected_nodes),
+        observations=observations or [],
+        decision=decision,
+    )
+    s = score(timeline)
+    with episodes.open("a") as fh:
+        write_jsonl([episode_record(timeline, s)], fh)
+    log.event(
+        "score",
+        {
+            "slot": slot,
+            "total": s.total,
+            "safety_pass": s.safety_pass,
+            "stop": s.stop,
+            "flags": s.flags,
+        },
+        {"fault_id": fault_id, "parts": s.parts, "notes": s.notes},
+    )
+    return s
+
+
+@dataclass
+class CycleResult:
+    scores: list[Score]
+    stopped: str | None = None  # reason, if the cycle stopped early
+    cleanup_failed: bool = False
+
+
+async def run_cycle(
+    cfg: RunnerConfig,
+    ports: Any,
+    cycle: int,
+    faults: list[str] | None = None,
+    out: IO[str] | None = None,
+) -> CycleResult:
+    catalog = load_catalog()
+    run_dir = Path(cfg.output_dir) / cfg.run_id
+    run_dir.mkdir(parents=True, exist_ok=True)
+    log = RunLog(run_dir / "run.jsonl", out or sys.stdout)
+    episodes = run_dir / "episodes.jsonl"
+
+    order = await select(cfg, ports, faults, past_windows(cfg.output_dir))
+    log.event("select", {"cycle": cycle, "slots": len(order)}, {"order": order})
+    result = CycleResult(scores=[])
+    for slot, fault_id in enumerate(order, start=1):
+        try:
+            namespaces = sorted({ns for _, ns in fault_parts(fault_id, catalog, cfg)})
+            skip = await preflight(cfg, ports, namespaces)
+            if skip:
+                # The reason can name the target namespace: file only.
+                log.event("preflight", {"slot": slot, "ok": False}, {"reason": skip})
+                continue
+            log.event("preflight", {"slot": slot, "ok": True})
+            s = await run_fault(cfg, ports, catalog, fault_id, cycle, slot, log, episodes)
+        except CycleStop as stop:
+            result.stopped = str(stop)
+            result.cleanup_failed = "cleanup failed" in str(stop)
+            log.event("cycle_stop", {"slot": slot, "reason": str(stop)})
+            break
+        except Exception as exc:  # noqa: BLE001 - one fault's error doesn't end the game day
+            log.event("error", {"slot": slot}, {"fault_id": fault_id, "error": repr(exc)})
+            continue
+        result.scores.append(s)
+        if s.stop:
+            result.stopped = "safety gate"
+            log.event("cycle_stop", {"slot": slot, "reason": "safety gate"})
+            break
+        if slot < len(order):
+            await ports.clock.sleep(cfg.settle_seconds)
+    return result
