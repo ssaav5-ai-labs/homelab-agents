@@ -366,6 +366,8 @@ class FakePorts:
     judge: FakeJudge
     report_source: FakeReportSource
     slo_status: FakeSloStatus
+    windows: Any = None  # None: windows come from run logs in output_dir
+    records: Any = None
 
 
 def make_fake_ports(ranking: list[str] | None = None) -> FakePorts:
@@ -393,7 +395,22 @@ def make_fake_ports(ranking: list[str] | None = None) -> FakePorts:
         judge=judge,
         report_source=report,
         slo_status=slo,
+        records=FakeRecords(),
     )
+
+
+class FakeRecords:
+    """RecordStore that keeps what it was given (or fails, to test the hold)."""
+
+    def __init__(self, fail: Exception | None = None) -> None:
+        self.saved: dict[str, dict[str, bytes]] = {}
+        self._fail = fail
+
+    async def save(self, run_id: str, files: dict[str, bytes]) -> str:
+        if self._fail:
+            raise self._fail
+        self.saved[run_id] = dict(files)
+        return f"fake://records/{run_id}"
 
 
 # ---------------------------------------------------------------------------

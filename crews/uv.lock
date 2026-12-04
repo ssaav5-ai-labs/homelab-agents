@@ -3727,6 +3727,7 @@ dependencies = [
     { name = "crewai" },
     { name = "kubernetes" },
     { name = "mcp" },
+    { name = "pyjwt", extra = ["crypto"] },
     { name = "uvicorn" },
 ]
 
@@ -3741,6 +3742,7 @@ requires-dist = [
     { name = "crewai", specifier = "==1.15.39" },
     { name = "kubernetes", specifier = "==36.0.3" },
     { name = "mcp", specifier = "==1.30.0" },
+    { name = "pyjwt", extras = ["crypto"], specifier = "==2.15.1" },
     { name = "uvicorn", specifier = "==0.54.0" },
 ]
 
