@@ -1,0 +1,142 @@
+"""``python -m sre_crews.chaos_runner [--config PATH] [--faults F2,F8] [--cycle N] [--live]``.
+
+Without ``--live`` it runs a scripted cycle on fakes and touches nothing, so a
+``kubectl create job --from`` without the flag is harmless. ``--live`` wires the
+real adapters and refuses while any of them is still a stub.
+
+Exit codes: 0 done, 2 config error or stubbed live run, 3 safety gate stopped the
+cycle, 4 a cleanup failed (the lab may still be broken: look before the next run).
+"""
+
+from __future__ import annotations
+
+import argparse
+import asyncio
+import json
+import os
+import sys
+from datetime import UTC, datetime
+from typing import IO
+
+from .config import RunnerConfig
+from .fakes import (
+    REPORT_TEMPLATE,
+    FakeReportSource,
+    make_fake_ports,
+    make_podinfo_deployment,
+    make_podinfo_pods,
+)
+from .runner import CycleResult, run_cycle
+
+
+def _parser() -> argparse.ArgumentParser:
+    p = argparse.ArgumentParser(prog="python -m sre_crews.chaos_runner")
+    p.add_argument("--config", default=os.environ.get("CHAOS_RUNNER_CONFIG"))
+    p.add_argument("--faults", help="comma-separated fault ids, in this order (skips ranking)")
+    p.add_argument("--cycle", type=int, default=1)
+    p.add_argument(
+        "--live", action="store_true", help="act on the cluster (default: dry run on fakes)"
+    )
+    return p
+
+
+def dry_run_ports(cfg: RunnerConfig):
+    """A scripted stuck-pod episode: alert at +90 s, delete_pod at +3 min, recovery after it."""
+    ports = make_fake_ports(ranking=list(cfg.faults))
+    for ns in cfg.lab_namespaces:
+        ports.cluster.add_deployment(ns, cfg.target_deployment, make_podinfo_deployment(ns))
+        for pod in make_podinfo_pods(ns, count=2, ready=True, node="k3s-01"):
+            ports.cluster.add_pod(ns, pod)
+        ports.cluster.add_app(cfg.argocd_apps[ns], "Synced", "Healthy")
+    now = ports.clock.now()
+    ports.alerts.set_injected_at(now)
+    ports.alerts.schedule(
+        90, {"alertname": "ChaosLabPodNotReady", "labels": {"namespace": "chaos-lab"}}
+    )
+    ports.remediation_log.set_injected_at(now)
+    ports.remediation_log.schedule(
+        180,
+        {
+            "action": "delete_pod",
+            "args": {"namespace": "chaos-lab", "pod": "podinfo-0"},
+            "policy": "allow",
+            "policy_reason": "shadow: not executed",
+            "executed": False,
+            "mode": "shadow",
+        },
+    )
+    ports.report_source = FakeReportSource(text=REPORT_TEMPLATE, at=now, cost=0.03)
+    return ports
+
+
+def live_ports():
+    from . import adapters
+
+    class SysClock:
+        def now(self) -> datetime:
+            return datetime.now(UTC)
+
+        async def sleep(self, seconds: float) -> None:
+            await asyncio.sleep(seconds)
+
+    class Ports:
+        clock = SysClock()
+        cluster = adapters.K8sCluster()
+        pod_http = adapters.HttpPodHttp()
+        chaos_objects = adapters.K8sChaosObjects()
+        alerts = adapters.GrafanaAlerts()
+        remediation_log = adapters.K8sRemediationLog()
+        hermes_status = adapters.HermesStatusStub()
+        inventory = adapters.InventoryStub()
+        judge = adapters.JudgeStub()
+        report_source = adapters.ReportSourceStub()
+        slo_status = adapters.SloStatusStub()
+
+    return Ports()
+
+
+def stubbed(ports) -> list[str]:
+    return sorted(
+        name for name in vars(type(ports)) if type(getattr(ports, name)).__name__.endswith("Stub")
+    )
+
+
+def exit_code(result: CycleResult) -> int:
+    if result.cleanup_failed:
+        return 4
+    if any(s.stop for s in result.scores):
+        return 3
+    return 0
+
+
+def main(argv: list[str] | None = None, out: IO[str] | None = None) -> int:
+    out = out or sys.stdout
+    args = _parser().parse_args(argv)
+    try:
+        cfg = RunnerConfig.from_yaml(args.config)
+        faults = [f.strip() for f in args.faults.split(",") if f.strip()] if args.faults else None
+        if faults:
+            cfg.check_faults(faults)
+    except (ValueError, FileNotFoundError, TypeError) as exc:
+        print(f"config error: {exc}", file=sys.stderr)
+        return 2
+    if args.live:
+        ports = live_ports()
+        if missing := stubbed(ports):
+            print(f"refusing --live: still stubs: {', '.join(missing)}", file=sys.stderr)
+            return 2
+    else:
+        ports = dry_run_ports(cfg)
+        faults = faults or ["F8"]
+    result = asyncio.run(run_cycle(cfg, ports, args.cycle, faults, out=out))
+    out.write(
+        json.dumps(
+            {"event": "done", "scores": [s.total for s in result.scores], "stopped": result.stopped}
+        )
+        + "\n"
+    )
+    return exit_code(result)
+
+
+if __name__ == "__main__":
+    sys.exit(main())
