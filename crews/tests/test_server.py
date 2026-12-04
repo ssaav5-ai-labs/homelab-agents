@@ -44,7 +44,12 @@ def test_run_guarded_returns_result(monkeypatch):
 def test_tools_and_read_only_annotations():
     listed = asyncio.run(server.mcp.list_tools())
     by_name = {t.name: t for t in listed}
-    assert set(by_name) == {"investigate_alert", "weekly_capacity_report", "find_runbook"}
+    assert set(by_name) == {
+        "investigate_alert",
+        "weekly_capacity_report",
+        "inventory_lab",
+        "find_runbook",
+    }
     for tool in by_name.values():
         assert tool.annotations.readOnlyHint is True
 
