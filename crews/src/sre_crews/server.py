@@ -22,6 +22,7 @@ from starlette.requests import Request
 from starlette.responses import JSONResponse
 
 from .capacity import weekly_capacity_report as _weekly_capacity_report
+from .inventory import inventory_lab as _inventory_lab
 from .investigate import investigate_alert as _investigate_alert
 from .tools import find_runbook as _find_runbook
 
@@ -87,6 +88,19 @@ async def weekly_capacity_report() -> str:
     Returns "capacity report unavailable: <reason>" when a fetch fails or finds no rows.
     """
     return await _run_guarded("weekly_capacity_report", _weekly_capacity_report)
+
+
+@mcp.tool(annotations=READ_ONLY)
+async def inventory_lab() -> str:
+    """Inventory the cluster and rank the chaos catalog's faults.
+
+    Fetches Kubernetes resources and Grafana Prometheus data deterministically
+    in code, builds one inventory row per workload (Deployment, StatefulSet,
+    DaemonSet), then scores each chaos fault against the inventoried targets.
+    Returns a text table of top-ranked faults and a fenced JSON block with the
+    full output.
+    """
+    return await _run_guarded("inventory_lab", _inventory_lab)
 
 
 @mcp.tool(annotations=READ_ONLY)
