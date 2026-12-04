@@ -517,21 +517,30 @@ def test_breaker_status_without_state_reports_open(env):
 
 
 class _Meta:
-    def __init__(self, rv):
+    def __init__(self, rv, labels=None, annotations=None):
         self.resource_version = rv
+        self.labels = labels
+        self.annotations = annotations
+
+
+ARGO_LABELS = {"app.kubernetes.io/instance": "sre-crews"}
+ARGO_ANNOTATIONS = {
+    "argocd.argoproj.io/tracking-id": "sre-crews:/ConfigMap:sre/lab-remediate-state",
+    "kubectl.kubernetes.io/last-applied-configuration": "{}",
+}
 
 
 class _CM:
-    def __init__(self, data, rv):
+    def __init__(self, data, rv, labels=None, annotations=None):
         self.data = data
-        self.metadata = _Meta(rv)
+        self.metadata = _Meta(rv, labels, annotations)
 
 
 class FakeCoreV1:
     """The two ConfigMap calls K8sStore makes, with resourceVersion checks."""
 
     def __init__(self, data=None, exists=True):
-        self.cm = _CM(data, "1") if exists else None
+        self.cm = _CM(data, "1", dict(ARGO_LABELS), dict(ARGO_ANNOTATIONS)) if exists else None
         self.replaced = []
 
     def read_namespaced_config_map(self, name, namespace):
@@ -544,7 +553,8 @@ class FakeCoreV1:
         if body.metadata.resource_version != self.cm.metadata.resource_version:
             raise RuntimeError("(409) Conflict")
         rv = str(int(self.cm.metadata.resource_version) + 1)
-        self.cm = _CM(body.data, rv)
+        # A replace stores exactly what it is sent: missing labels/annotations are dropped.
+        self.cm = _CM(body.data, rv, body.metadata.labels, body.metadata.annotations)
         self.replaced.append(body)
         return self.cm
 
@@ -553,6 +563,7 @@ def k8s_store(core):
     store = object.__new__(lr.K8sStore)  # skip in-cluster config
     store.core = core
     store._resource_version = None
+    store._labels = store._annotations = None
     return store
 
 
@@ -613,3 +624,18 @@ def test_log_lines_are_single_line_json(own_logging):
     record = json.loads(lines[0])
     assert (record["event"], record["breaker_reason"]) == ("startup", "no-state")
     assert not logging.getLogger("lab-remediate").propagate
+
+
+def test_k8s_store_save_keeps_labels_and_annotations():
+    """Only data changes: Argo CD's tracking and last-applied annotations survive,
+    so self-heal doesn't re-sync the ConfigMap after every state write."""
+    core = FakeCoreV1({"state": closed().to_json()})
+    store = k8s_store(core)
+    state = store.load()
+    state.open("test")
+    store.save(state)
+    assert core.cm.metadata.labels == ARGO_LABELS
+    assert core.cm.metadata.annotations == ARGO_ANNOTATIONS
+    store.load()
+    store.save(state)  # still kept on a second write
+    assert core.cm.metadata.annotations == ARGO_ANNOTATIONS
