@@ -66,3 +66,39 @@ def test_skill_points_at_the_file_and_the_server():
     skill = SKILL.read_text()
     assert "/skills/remediate/fault-signatures.yaml" in skill
     assert "mcp-lab_remediate" in skill
+
+
+def _call_shapes() -> str:
+    text = SKILL.read_text()
+    start = text.index("### Call shapes")
+    return text[start : text.index("\n## ", start)]
+
+
+def _skill_call_table() -> dict[str, set[str]]:
+    rows = re.findall(r"^\| `(\w+)` \| ([^|]+) \|$", _call_shapes(), re.M)
+    return {
+        tool: set() if args.strip() == "none" else set(re.findall(r"`(\w+)`", args))
+        for tool, args in rows
+    }
+
+
+def test_skill_lists_every_tool_with_its_required_args():
+    tools = {t.name: t.inputSchema for t in asyncio.run(lab_remediate.mcp.list_tools())}
+    table = _skill_call_table()
+    assert set(table) == set(tools)
+    for name, schema in tools.items():
+        assert table[name] == set(schema.get("properties", {})), name
+        assert table[name] == set(schema.get("required", [])), name
+
+
+def test_skill_examples_are_complete_calls():
+    tools = {t.name: t.inputSchema for t in asyncio.run(lab_remediate.mcp.list_tools())}
+    ids = {s["id"] for s in load()["signatures"]}
+    calls = re.findall(r"^(\w+)\((.*)\)$", _call_shapes(), re.M)
+    assert {"breaker_status", "delete_pod"} <= {name for name, _ in calls}
+    for name, args in calls:
+        assert name in tools, name
+        given = dict(re.findall(r'(\w+)="([^"]*)"', args))
+        assert set(given) == set(tools[name].get("required", [])), name
+        if "reason" in given:
+            assert given["reason"].split(":", 1)[0] in ids, given["reason"]
