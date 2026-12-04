@@ -705,7 +705,8 @@ def _format_output(
                 "impact": e.impact,
                 "score": e.score,
                 "reasons": e.reasons,
-                "expected_action": e.expected_action,
+                # No expected_action: the agents call this tool, and the
+                # expected fix is part of the ground truth the scorer hides.
             }
             for e in ranking
         ],

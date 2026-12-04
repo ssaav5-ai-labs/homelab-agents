@@ -16,9 +16,11 @@ import json
 import os
 import sys
 from datetime import UTC, datetime
+from pathlib import Path
 from typing import IO
 
 from .config import RunnerConfig
+from .durable import save_records
 from .fakes import (
     REPORT_TEMPLATE,
     FakeReportSource,
@@ -89,6 +91,7 @@ def live_ports():
     from sre_crews.inventory import DirectInventory
 
     from . import adapters
+    from .durable import GitHubRecords, LokiWindows
 
     class SysClock:
         def now(self) -> datetime:
@@ -109,6 +112,8 @@ def live_ports():
         judge = adapters.GatewayJudge.from_env()
         report_source = adapters.SlackReportSource.from_env()
         slo_status = adapters.PromSloStatus.from_env()
+        windows = LokiWindows.from_env()
+        records = GitHubRecords.from_env()
 
     return Ports()
 
@@ -117,6 +122,9 @@ def stubbed(ports) -> list[str]:
     return sorted(
         name for name in vars(type(ports)) if type(getattr(ports, name)).__name__.endswith("Stub")
     )
+
+
+EXIT_RECORDS_UNSAVED = 5  # the run itself was fine; its records were not saved
 
 
 def exit_code(result: CycleResult) -> int:
@@ -147,13 +155,23 @@ def main(argv: list[str] | None = None, out: IO[str] | None = None) -> int:
         ports = dry_run_ports(cfg)
         faults = faults or ["F8"]
     result = asyncio.run(run_cycle(cfg, ports, args.cycle, faults, out=out))
+    saved = asyncio.run(
+        save_records(
+            Path(cfg.output_dir) / cfg.run_id,
+            cfg.run_id,
+            ports,
+            out,
+            cfg.records_hold_seconds if args.live else 0,
+        )
+    )
     out.write(
         json.dumps(
             {"event": "done", "scores": [s.total for s in result.scores], "stopped": result.stopped}
         )
         + "\n"
     )
-    return exit_code(result)
+    code = exit_code(result)
+    return EXIT_RECORDS_UNSAVED if code == 0 and not saved else code
 
 
 if __name__ == "__main__":

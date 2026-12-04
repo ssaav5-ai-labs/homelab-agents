@@ -863,3 +863,26 @@ class TestLivePorts:
         assert exc_info.value.code == 2
         assert "SLACK_CHANNEL_ID" in err
         assert "value-of-" not in err and "GRAFANA_TOKEN" not in err
+
+
+def test_inventory_lab_output_hides_expected_action(monkeypatch):
+    """The agents call inventory_lab; the expected fix is ground truth."""
+    import sre_crews.inventory as inv
+    from sre_crews.mcp_client import McpResult
+
+    catalog = json.loads(json.dumps(FAKE_CATALOG))
+    catalog["faults"][0]["expected_action"] = "delete_pod"
+    monkeypatch.setattr(inv, "_load_catalog", lambda: catalog)
+    k8s, prom = _lab_k8s(), _lab_prom()
+
+    async def fake_call(url, name, arguments):
+        if name == "query_prometheus":
+            series = next((v for k, v in prom.items() if k in arguments["expr"]), [])
+            return McpResult(text="", structured={"data": series})
+        items = {"items": k8s.get(arguments.get("kind", ""), [])}
+        return McpResult(text=json.dumps(items), structured=items)
+
+    monkeypatch.setattr(inv, "call_tool", fake_call)
+    text = _rr(inv.inventory_lab())
+    assert "F1" in text
+    assert "expected_action" not in text and "delete_pod" not in text

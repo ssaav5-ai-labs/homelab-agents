@@ -76,6 +76,9 @@ class RunnerConfig:
     target_selector: str = "app.kubernetes.io/name=podinfo"
     podinfo_port: int = 9898
     output_dir: str = "/tmp/chaos-runner"
+    # Records not saved (records repo unreachable or the App not configured):
+    # keep the pod this long so a human can `kubectl cp` them out. 0: don't wait.
+    records_hold_seconds: int = 1800
     run_id: str = field(default_factory=_generate_run_id)
 
     def __post_init__(self) -> None:

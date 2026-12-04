@@ -112,6 +112,14 @@ class Inventory(Protocol):
         ...
 
 
+class FaultWindows(Protocol):
+    """The runner's own past fault windows, for Select's residue rule."""
+
+    async def past(self, since: datetime) -> list[tuple[datetime, datetime]]:
+        """(injected, cleaned up) of every fault injected after ``since``."""
+        ...
+
+
 class Judge(Protocol):
     """RCA verdict from an LLM (a later PR provides the real one)."""
 

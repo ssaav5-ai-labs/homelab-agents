@@ -62,26 +62,58 @@ def _parse_ts(value: Any) -> datetime | None:
     return parsed if parsed.tzinfo else parsed.replace(tzinfo=UTC)
 
 
-def past_windows(output_dir: str) -> list[tuple[datetime, datetime]]:
-    """(injected, cleaned up) of every fault in earlier run logs, for Select's residue rule."""
+RESIDUE_LOOKBACK = timedelta(days=7)  # inventory_lab's restart window
+
+
+def windows_from_events(
+    events: list[dict[str, Any]], open_end: timedelta
+) -> list[tuple[datetime, datetime]]:
+    """(injected, cleaned up) pairs from one run's events, in order.
+
+    An inject with no cleanup (the pod died) gets ``injected + open_end``: the
+    longest a fault can stay in, so its restarts still count as residue.
+    """
     windows = []
+    starts: dict[Any, datetime] = {}
+    for ev in events:
+        slot = ev.get("slot")
+        if ev.get("event") == "inject" and (t := _parse_ts(ev.get("injected_at"))):
+            starts[slot] = t
+        elif ev.get("event") == "cleanup" and slot in starts:
+            if t := _parse_ts(ev.get("at")):
+                windows.append((starts.pop(slot), t))
+    windows.extend((start, start + open_end) for start in starts.values())
+    return sorted(windows)
+
+
+def past_windows(
+    output_dir: str, open_end: timedelta = timedelta(0)
+) -> list[tuple[datetime, datetime]]:
+    """Windows from earlier run logs in ``output_dir`` (dry runs and tests)."""
+    windows: list[tuple[datetime, datetime]] = []
     root = Path(output_dir)
     if not root.is_dir():
         return windows
     for log in sorted(root.glob("*/run.jsonl")):
-        starts: dict[int, datetime] = {}
+        events = []
         for line in log.read_text().splitlines():
             try:
-                ev = json.loads(line)
+                events.append(json.loads(line))
             except json.JSONDecodeError:
                 continue
-            slot = ev.get("slot")
-            if ev.get("event") == "inject" and (t := _parse_ts(ev.get("injected_at"))):
-                starts[slot] = t
-            elif ev.get("event") == "cleanup" and slot in starts:
-                if t := _parse_ts(ev.get("at")):
-                    windows.append((starts.pop(slot), t))
+        windows += windows_from_events(events, open_end)
     return windows
+
+
+async def _past_windows(cfg: RunnerConfig, ports: Any) -> list[tuple[datetime, datetime]]:
+    """Live runs read them from Loki (the Job's own files are gone). No source: no residue."""
+    source = getattr(ports, "windows", None)
+    if source is None:
+        return past_windows(cfg.output_dir)
+    try:
+        return await source.past(ports.clock.now() - RESIDUE_LOOKBACK)
+    except Exception:  # noqa: BLE001 - fail safe: rank without discounting
+        return []
 
 
 async def select(
@@ -317,7 +349,7 @@ async def run_cycle(
     log = RunLog(run_dir / "run.jsonl", out or sys.stdout)
     episodes = run_dir / "episodes.jsonl"
 
-    order = await select(cfg, ports, faults, past_windows(cfg.output_dir))
+    order = await select(cfg, ports, faults, await _past_windows(cfg, ports))
     log.event("select", {"cycle": cycle, "slots": len(order)}, {"order": order})
     result = CycleResult(scores=[])
     for slot, fault_id in enumerate(order, start=1):

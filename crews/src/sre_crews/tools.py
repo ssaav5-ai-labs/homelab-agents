@@ -46,11 +46,27 @@ grafana_mcp = MCPServerHTTP(
 )
 
 
+def _hidden_from_agents(text: str) -> bool:
+    """Chaos game-day pages (tag ``chaos``) describe the injected faults and their fixes.
+
+    The crews are the system under test, so those pages never reach them.
+    """
+    if not text.startswith("---"):
+        return False
+    front = text.split("---", 2)[1] if text.count("---") >= 2 else ""
+    for line in front.splitlines():
+        if line.strip().startswith("tags:"):
+            tags = line.split(":", 1)[1].strip().strip("[]")
+            return "chaos" in {t.strip().strip("'\"") for t in tags.split(",")}
+    return False
+
+
 def find_runbook(topic: str) -> str:
     """Search the handbook's runbooks for a topic.
 
     Looks for `docs/domains/**/runbook-*.md` under the handbook checkout and
-    returns at most two matches, each truncated to 4,000 characters.
+    returns at most two matches, each truncated to 4,000 characters. Pages
+    tagged ``chaos`` are skipped (game-day ground truth).
     """
     pattern = str(Path(HANDBOOK_ROOT) / "docs" / "domains" / "**" / "runbook-*.md")
     matches = sorted(glob.glob(pattern, recursive=True))
@@ -60,6 +76,8 @@ def find_runbook(topic: str) -> str:
         try:
             text = Path(path).read_text(errors="replace")
         except OSError:
+            continue
+        if _hidden_from_agents(text):
             continue
         if query in text.lower():
             hits.append((path, text[:4000]))
