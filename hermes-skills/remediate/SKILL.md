@@ -1,7 +1,7 @@
 ---
 name: remediate
 description: "After the SRE crew diagnoses an alert with medium or high confidence, pick at most one remediation from fault-signatures.yaml and call it on the lab_remediate server (unattended, policy-gated: ADR-0040), then report action, evidence and verification. Use right after alert-triage posts a crew report. Never for anything the signatures don't cover."
-version: 0.1.0
+version: 0.1.1
 license: MIT
 metadata:
   hermes:
@@ -41,6 +41,30 @@ Quote label values as in alert-triage (`^[a-z0-9]([a-z0-9.-]*[a-z0-9])?$`, singl
 | `none` | Don't call anything |
 
 Before acting you may call `breaker_status` (it changes nothing). If the breaker is open, don't call an action: report and stop.
+
+### Call shapes
+
+Every argument listed is **required**; a call without one is refused before it reaches the server. Take `namespace` from the alert's `namespace` label (or the crew report), and the pod, Deployment or Application name from the evidence, never guessed.
+
+| Tool | Arguments |
+| --- | --- |
+| `delete_pod` | `namespace`, `pod`, `reason` |
+| `restart_workload` | `namespace`, `deployment`, `reason` |
+| `sync_app` | `app`, `reason` |
+| `cordon_node` | `node`, `reason` |
+| `uncordon_node` | `node`, `reason` |
+| `breaker_status` | none |
+
+`reason` is the signature id, a colon, and one line of evidence. Examples:
+
+```
+breaker_status()
+delete_pod(namespace="chaos-lab", pod="podinfo-7bcbc5d6c7-5tgfb", reason="stuck-unready-pod: Running, not Ready for 6 min, readiness probe 503, sibling Ready, app Synced")
+restart_workload(namespace="chaos-lab", deployment="podinfo", reason="whole-deployment-stuck: 0/2 Ready for 6 min, no crash loop, app Synced")
+sync_app(app="chaos-lab", reason="crash-loop-after-drift: podinfo CrashLoopBackOff since the image changed, Application OutOfSync")
+```
+
+`cordon_node` and `uncordon_node` are listed for completeness: this skill never calls them (see Limits).
 
 ## 4. Read the result
 
