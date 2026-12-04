@@ -9,6 +9,7 @@ from __future__ import annotations
 import json
 import logging
 import re
+import time
 from html import unescape
 from urllib.parse import urlparse
 
@@ -122,25 +123,34 @@ def _html_to_text(html: str) -> str:
 def _get_json(url: str):
     """GET an allowed ATS API URL and parse JSON; ``None`` on any failure (404 = no board)."""
     try:
-        resp = requests.get(url, timeout=_LOOKUP_TIMEOUT, stream=True)
-        if resp.status_code != 200:
-            return None
-        body = b""
-        for chunk in resp.iter_content(chunk_size=8192):
-            body += chunk
-            if len(body) > 4 * _MAX_BYTES:
+        with requests.get(url, timeout=_LOOKUP_TIMEOUT, stream=True) as resp:
+            if resp.status_code != 200:
                 return None
+            body = bytearray()
+            for chunk in resp.iter_content(chunk_size=65536):
+                body.extend(chunk)
+                if len(body) > 8 * _MAX_BYTES:
+                    return None
         return json.loads(body.decode("utf-8", errors="replace"))
     except (requests.RequestException, ValueError):
         return None
 
 
+def _greenhouse_text(slug: str, job_id) -> str:
+    data = _get_json(f"https://boards-api.greenhouse.io/v1/boards/{slug}/jobs/{int(job_id)}")
+    return _html_to_text(data.get("content", "")) if isinstance(data, dict) else ""
+
+
 def _board_jobs(slug: str) -> list[tuple[str, str, str]]:
-    """Return ``[(title, text, url)]`` from the first ATS that has a public board for ``slug``."""
-    data = _get_json(f"https://boards-api.greenhouse.io/v1/boards/{slug}/jobs?content=true")
+    """Return ``[(title, text, url)]`` from the first ATS that has a public board for ``slug``.
+
+    Greenhouse lists titles only (big boards are many MB with content); its text is
+    fetched per job, after a title match, and stored as ``"greenhouse:<id>"``.
+    """
+    data = _get_json(f"https://boards-api.greenhouse.io/v1/boards/{slug}/jobs")
     if isinstance(data, dict) and data.get("jobs"):
-        return [(j.get("title", ""), _html_to_text(j.get("content", "")),
-                 j.get("absolute_url", "")) for j in data["jobs"]]
+        return [(j.get("title", ""), f"greenhouse:{j.get('id', '')}",
+                 j.get("absolute_url", "")) for j in data["jobs"] if j.get("id")]
     data = _get_json(f"https://api.lever.co/v0/postings/{slug}?mode=json")
     if isinstance(data, list) and data:
         out = []
@@ -164,33 +174,52 @@ class AdLookup:
     """Find a role's full ad on the employer's public Greenhouse, Lever or Ashby board.
 
     Boards are cached per company for the run, so a digest with several roles from one
-    employer costs one set of requests. Never touches LinkedIn.
+    employer costs one set of requests. ``budget_s`` caps the total time spent on
+    lookups; after that every role is scored title-only. Never touches LinkedIn.
     """
 
-    def __init__(self, min_similarity: float = 0.6):
+    def __init__(self, min_similarity: float = 0.6, budget_s: float | None = None):
         self.min_similarity = min_similarity
-        self._boards: dict[str, list[tuple[str, str, str]]] = {}
+        self.budget_s = budget_s
+        self.spent_s = 0.0
+        self._boards: dict[str, tuple[str, list[tuple[str, str, str]]]] = {}
 
-    def _jobs_for(self, company: str) -> list[tuple[str, str, str]]:
+    @property
+    def exhausted(self) -> bool:
+        return self.budget_s is not None and self.spent_s >= self.budget_s
+
+    def _jobs_for(self, company: str) -> tuple[str, list[tuple[str, str, str]]]:
         key = company.strip().lower()
         if key not in self._boards:
-            jobs: list[tuple[str, str, str]] = []
+            found: tuple[str, list[tuple[str, str, str]]] = ("", [])
             for slug in _slug_candidates(company):
                 jobs = _board_jobs(slug)
                 if jobs:
+                    found = (slug, jobs)
                     break
-            self._boards[key] = jobs
+            self._boards[key] = found
         return self._boards[key]
 
     def find(self, company: str, title: str) -> tuple[str, str]:
         """Return ``(ad_text, url)`` for the best title match, or ``("", "")``."""
         if not company or not title:
             return "", ""
-        best, best_sim = None, 0.0
-        for job in self._jobs_for(company):
-            sim = title_similarity(title, job[0])
-            if sim > best_sim:
-                best, best_sim = job, sim
-        if best and best_sim >= self.min_similarity and best[1].strip():
-            return best[1], best[2]
-        return "", ""
+        key = company.strip().lower()
+        if key not in self._boards and self.exhausted:
+            return "", ""
+        started = time.monotonic()
+        try:
+            slug, jobs = self._jobs_for(company)
+            best, best_sim = None, 0.0
+            for job in jobs:
+                sim = title_similarity(title, job[0])
+                if sim > best_sim:
+                    best, best_sim = job, sim
+            if not best or best_sim < self.min_similarity:
+                return "", ""
+            text = best[1]
+            if text.startswith("greenhouse:"):
+                text = _greenhouse_text(slug, text.split(":", 1)[1])
+            return (text, best[2]) if text.strip() else ("", "")
+        finally:
+            self.spent_s += time.monotonic() - started

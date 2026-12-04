@@ -354,9 +354,13 @@ def run() -> None:
     logger.info("kept=%d flagged=%d", len(passed), len(to_score) - len(passed))
 
     scored = []
-    lookup = AdLookup()
+    lookup = AdLookup(budget_s=float(os.environ.get("TRIAGE_LOOKUP_BUDGET_S", "300")))
     ads_found = 0
-    for role, flag in to_score:
+    for i, role_flag in enumerate(to_score, 1):
+        role, flag = role_flag
+        if i % 10 == 0:
+            logger.info("scoring %d/%d (ads found=%d, lookup %.0fs, elapsed %.0fs)", i,
+                        len(to_score), ads_found, lookup.spent_s, time.monotonic() - started)
         try:
             result = _score_one(role, lookup)
             if result.get("ad_url"):
@@ -364,7 +368,8 @@ def run() -> None:
             scored.append((role, result, flag))
         except Exception as exc:
             logger.error("score failed: %s", exc)
-    logger.info("full ads found=%d of %d", ads_found, len(to_score))
+    logger.info("full ads found=%d of %d (lookup %.0fs%s)", ads_found, len(to_score),
+                lookup.spent_s, ", budget used up" if lookup.exhausted else "")
 
     scored.sort(key=lambda x: x[1].get("score", 0), reverse=True)
     cap = int(os.environ.get("DAILY_CAP", "5"))

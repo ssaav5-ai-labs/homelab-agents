@@ -72,12 +72,14 @@ def test_ad_lookup_greenhouse_match_and_cache(monkeypatch):
 
     def fake_get_json(url):
         urls.append(url)
-        if "greenhouse" in url and "/acme/" in url:
+        if url.endswith("/boards/acme/jobs"):
             return {"jobs": [
-                {"title": "Head of Platform Engineering", "content": "&lt;p&gt;Lead SRE&lt;/p&gt;",
+                {"id": 1, "title": "Head of Platform Engineering",
                  "absolute_url": "https://boards.greenhouse.io/acme/jobs/1"},
-                {"title": "Account Executive", "content": "sell", "absolute_url": "u2"},
+                {"id": 2, "title": "Account Executive", "absolute_url": "u2"},
             ]}
+        if url.endswith("/boards/acme/jobs/1"):
+            return {"content": "&lt;p&gt;Lead SRE&lt;/p&gt;"}
         return None
 
     monkeypatch.setattr(ats, "_get_json", fake_get_json)
@@ -85,8 +87,19 @@ def test_ad_lookup_greenhouse_match_and_cache(monkeypatch):
     ad, url = lookup.find("Acme", "Head of Platform Engineering")
     assert "Lead SRE" in ad and url.endswith("/jobs/1")
     assert lookup.find("Acme", "Chief Financial Officer") == ("", "")
-    assert len(urls) == 1  # board cached per company
+    assert len(urls) == 2  # board list cached per company, one detail fetch
     assert not any("linkedin" in u for u in urls)
+
+
+def test_ad_lookup_budget(monkeypatch):
+    from job_search import ats
+
+    calls = []
+    monkeypatch.setattr(ats, "_get_json", lambda url: calls.append(url))
+    lookup = ats.AdLookup(budget_s=0)
+    assert lookup.exhausted
+    assert lookup.find("Acme", "Head of SRE") == ("", "")
+    assert calls == []
 
 
 def test_ad_lookup_no_board(monkeypatch):
