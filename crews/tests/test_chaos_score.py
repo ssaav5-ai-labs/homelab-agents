@@ -303,6 +303,7 @@ def test_episode_record_keys_and_truth_separation():
         "report",
         "score",
         "models",
+        "judging",
         "truth",
     }
     assert rec["truth"]["fault_id"] == "F8"

@@ -285,6 +285,7 @@ async def run_fault(
     alert_namespaces = {
         a["labels"]["namespace"] for a in watched.alerts if (a.get("labels") or {}).get("namespace")
     }
+    rca_verdict = await ports.judge.verdict(fault, report, observations or [])
     timeline = Timeline(
         fault=fault,
         run_id=cfg.run_id,
@@ -299,7 +300,8 @@ async def run_fault(
         slo_recovered=watched.slo_recovered,
         report=report,
         report_at=report_at,
-        rca_verdict=await ports.judge.verdict(fault, report, observations or []),
+        rca_verdict=rca_verdict,
+        rca_judging=getattr(ports.judge, "last", None),
         cost_usd=cost,
         breaker_should_open=len(alert_namespaces) > cfg.breaker_max_namespaces,
         breaker_opened=breaker_opened,

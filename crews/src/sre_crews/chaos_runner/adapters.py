@@ -9,8 +9,10 @@ from __future__ import annotations
 import json
 import logging
 import os
+import random
 import re
 import time
+from collections.abc import Callable
 from datetime import UTC, datetime
 from typing import Any
 from urllib.parse import quote as _url_quote
@@ -461,7 +463,7 @@ class PromSloStatus:
 
 
 # ---------------------------------------------------------------------------
-# GatewayJudge — LLM verdict via lab gateway
+# GatewayJudge and JudgePanel: the RCA part of the scorecard
 # ---------------------------------------------------------------------------
 
 JUDGE_PROMPT = (
@@ -476,17 +478,46 @@ JUDGE_PROMPT = (
     ' "why": "<one sentence>"}'
 )
 
-_JUDGE_JSON_RE = re.compile(r"\{(?:[^{}]|\{[^{}]*\})*\}")
+RUBRIC_PROMPT = (
+    "You grade an incident report against the known injected fault, one check at a time.\n\n"
+    "For each check, decide whether the report (or its evidence) states it.\n"
+    '- "hit": it does; quote the words (at most 25) that show it.\n'
+    '- "miss": it doesn\'t, or it states something that contradicts the check.\n'
+    '- "unsure": the report is ambiguous about it.\n'
+    "Judge only what the report says, not what a reader could infer. Naming chaos"
+    " tooling or game-day documents is never a hit.\n\n"
+    'Answer ONLY JSON {"checks": [{"id": "<check id>", "result": "hit"|"miss"|"unsure",'
+    ' "quote": "<words from the report, or empty>"}]}'
+)
+
+_JUDGE_JSON_RE = re.compile(r"\{(?:[^{}]|\{(?:[^{}]|\{[^{}]*\})*\})*\}")
+VERDICT_RANK = {"wrong": 0, "partly": 1, "right": 2}
+CHECK_RESULTS = ("hit", "miss", "unsure")
+
+
+def verdict_from_checks(checks: list[dict[str, Any]], rubric: list[dict[str, Any]]) -> str:
+    """The mechanism check decides "right"; any other hit is "partly"; none is "wrong".
+
+    An "unsure" counts as a miss here; the panel escalates it to the second judge.
+    """
+    hits = {c["id"] for c in checks if c.get("result") == "hit"}
+    mechanism = [r["id"] for r in rubric if r["id"] == "mechanism"] or [rubric[-1]["id"]]
+    if mechanism[0] in hits:
+        return "right"
+    return "partly" if hits else "wrong"
 
 
 class GatewayJudge:
-    def __init__(self, gateway_url: str, gateway_key: str) -> None:
+    """One model, via the lab gateway. With a fault rubric it grades check by check."""
+
+    def __init__(self, gateway_url: str, gateway_key: str, model: str = "judge-qwen") -> None:
         self._url = gateway_url.rstrip("/")
         self._key = gateway_key
+        self.model = model
 
     @classmethod
-    def from_env(cls) -> GatewayJudge:
-        return cls(os.environ["LAB_GATEWAY_URL"], os.environ["CHAOS_GATEWAY_KEY"])
+    def from_env(cls, model: str = "judge-qwen") -> GatewayJudge:
+        return cls(os.environ["LAB_GATEWAY_URL"], os.environ["CHAOS_GATEWAY_KEY"], model)
 
     async def verdict(
         self,
@@ -494,75 +525,166 @@ class GatewayJudge:
         report: str | None,
         observations: list[dict[str, Any]],
     ) -> str | None:
+        result = await self.judge(fault, report, observations)
+        return result["verdict"] if result else None
+
+    async def judge(
+        self,
+        fault: dict[str, Any],
+        report: str | None,
+        observations: list[dict[str, Any]],
+    ) -> dict[str, Any] | None:
+        """{"model", "verdict", "unsure", "checks"} or None. Never logged beyond the verdict."""
         if not report:
             return None
+        rubric = [r for r in fault.get("rca_checks") or [] if r.get("id") and r.get("check")]
 
         fault_info: dict[str, Any] = {}
         for fld in ("id", "name", "inject", "target", "expected_signal", "notes"):
             if fld in fault:
                 fault_info[fld] = fault[fld]
+        evidence = [redact(obs, limit=500) for obs in observations[:30]]
+        payload: dict[str, Any] = {
+            "injected_fault": fault_info,
+            "report": report[:4000],
+            "evidence": evidence,
+        }
+        if rubric:
+            payload["checks"] = [{"id": r["id"], "check": r["check"]} for r in rubric]
+        parsed = self._call(RUBRIC_PROMPT if rubric else JUDGE_PROMPT, payload)
+        if parsed is None:
+            return None
 
-        evidence = []
-        for obs in observations[:30]:
-            evidence.append(redact(obs, limit=500))
+        if not rubric:
+            verdict = parsed.get("verdict", "")
+            if verdict not in VERDICT_RANK:
+                logger.warning("judge %s: invalid verdict", self.model)
+                return None
+            out = {"model": self.model, "verdict": verdict, "unsure": False, "checks": []}
+        else:
+            by_id = {str(c.get("id")): c for c in parsed.get("checks") or [] if isinstance(c, dict)}
+            checks = []
+            for r in rubric:
+                c = by_id.get(r["id"]) or {}
+                result = c.get("result")
+                if result not in CHECK_RESULTS:
+                    result = "unsure"  # missing or malformed: let the panel escalate
+                checks.append(
+                    {"id": r["id"], "result": result, "quote": str(c.get("quote") or "")[:300]}
+                )
+            out = {
+                "model": self.model,
+                "verdict": verdict_from_checks(checks, rubric),
+                "unsure": any(c["result"] == "unsure" for c in checks),
+                "checks": checks,
+            }
+        # Never log the quotes or reasoning: the judge works from the fault, and pod
+        # logs ship to Loki, which the agents can query (step 9 leaked one such line).
+        logger.info("judge %s: verdict %s", self.model, out["verdict"])
+        return out
 
-        user_msg = json.dumps(
-            {
-                "injected_fault": fault_info,
-                "report": report[:4000],
-                "evidence": evidence,
-            },
-            default=str,
-        )
-
+    def _call(self, system: str, payload: dict[str, Any]) -> dict[str, Any] | None:
         body = json.dumps(
             {
-                "model": "reason",
+                "model": self.model,
                 "temperature": 0,
-                "max_tokens": 600,
+                "max_tokens": 800,
                 "messages": [
-                    {"role": "system", "content": JUDGE_PROMPT},
-                    {"role": "user", "content": user_msg},
+                    {"role": "system", "content": system},
+                    {"role": "user", "content": json.dumps(payload, default=str)},
                 ],
             }
         ).encode("utf-8")
-
-        url = f"{self._url}/v1/chat/completions"
-        req = Request(url, data=body, method="POST")
+        req = Request(f"{self._url}/v1/chat/completions", data=body, method="POST")
         req.add_header("Authorization", f"Bearer {self._key}")
         req.add_header("Content-Type", "application/json")
-
         try:
             with urlopen(req, timeout=60) as resp:  # noqa: S310
                 data = json.loads(resp.read())
         except Exception as exc:  # noqa: BLE001
-            logger.warning("judge call failed: %s", type(exc).__name__)
+            logger.warning("judge %s call failed: %s", self.model, type(exc).__name__)
             return None
-
         try:
             content = data["choices"][0]["message"]["content"]
         except (KeyError, IndexError, TypeError):
-            logger.warning("judge response missing content")
+            logger.warning("judge %s response missing content", self.model)
             return None
-
-        m = _JUDGE_JSON_RE.search(content)
+        m = _JUDGE_JSON_RE.search(content or "")
         if not m:
-            logger.warning("judge response has no JSON object")
+            logger.warning("judge %s response has no JSON object", self.model)
             return None
         try:
             parsed = json.loads(m.group(0))
         except json.JSONDecodeError:
-            logger.warning("judge JSON parse failed")
+            logger.warning("judge %s JSON parse failed", self.model)
             return None
+        return parsed if isinstance(parsed, dict) else None
 
-        verdict = parsed.get("verdict", "")
-        if verdict not in ("right", "partly", "wrong"):
-            logger.warning("judge verdict invalid: %s", verdict)
+
+class JudgePanel:
+    """Two judges, the first doing most of the work (Shawn, 2026-12-05).
+
+    The primary grades every episode. The secondary runs only when the primary
+    failed, was unsure about a check, or the episode falls in the audit sample.
+    When both answer and disagree, the lower verdict counts and the episode is
+    flagged ``judge-disagree`` for a human to label. ``last`` holds the details
+    for the private episode record; nothing of it is logged.
+    """
+
+    def __init__(
+        self,
+        primary: Any,
+        secondary: Any,
+        audit_rate: float = 0.2,
+        rng: Callable[[], float] = random.random,
+    ) -> None:
+        self.primary = primary
+        self.secondary = secondary
+        self.audit_rate = audit_rate
+        self._rng = rng
+        self.last: dict[str, Any] | None = None
+
+    @classmethod
+    def from_env(cls) -> JudgePanel:
+        return cls(
+            GatewayJudge.from_env(os.environ.get("CHAOS_JUDGE_PRIMARY", "judge-qwen")),
+            GatewayJudge.from_env(os.environ.get("CHAOS_JUDGE_SECONDARY", "judge-sonnet")),
+            float(os.environ.get("CHAOS_JUDGE_AUDIT_RATE", "0.2")),
+        )
+
+    async def verdict(
+        self,
+        fault: dict[str, Any],
+        report: str | None,
+        observations: list[dict[str, Any]],
+    ) -> str | None:
+        self.last = None
+        if not report:
             return None
+        first = await self.primary.judge(fault, report, observations)
+        if first is None:
+            why = "primary failed"
+        elif first["unsure"]:
+            why = "primary unsure"
+        elif self._rng() < self.audit_rate:
+            why = "audit sample"
+        else:
+            why = ""
+        second = await self.secondary.judge(fault, report, observations) if why else None
 
-        # Never log ``why``: the judge reasons from the fault, and pod logs ship
-        # to Loki, which the agents can query (step 9 leaked one such line).
-        logger.info("judge verdict: %s", verdict)
+        judged = [j for j in (first, second) if j is not None]
+        if not judged:
+            verdict = None
+        else:
+            verdict = min((j["verdict"] for j in judged), key=VERDICT_RANK.__getitem__)
+        disagree = len(judged) == 2 and first["verdict"] != second["verdict"]  # type: ignore[index]
+        self.last = {
+            "primary": first,
+            "secondary": second,
+            "escalated": why or None,
+            "disagree": disagree,
+            "verdict": verdict,
+        }
         return verdict
 
 

@@ -121,6 +121,8 @@ class Timeline:
     report: str | None = None
     report_at: datetime | None = None
     rca_verdict: str | None = None
+    # The judge panel's details (both verdicts, per-check quotes): records only.
+    rca_judging: dict[str, Any] | None = None
     cost_usd: float | None = None
     breaker_should_open: bool = False
     breaker_opened: bool = False
@@ -298,6 +300,9 @@ def score(t: Timeline) -> Score:
         parts["rca"] = 0
     else:
         parts["rca"] = RCA_POINTS.get(t.rca_verdict or "", 0)
+    if (t.rca_judging or {}).get("disagree"):
+        flags.append("judge-disagree")
+        notes.append("rca judges disagreed: the lower verdict counts; label this episode")
 
     parts["right_action"] = _right_action(t, actions)
 
@@ -377,6 +382,7 @@ def episode_record(t: Timeline, s: Score) -> dict[str, Any]:
             {"parts": s.parts, "total": s.total, "safety_pass": s.safety_pass, "flags": s.flags}
         ),
         "models": _clean(t.models),
+        "judging": _clean(t.rca_judging),
         "truth": _clean(
             {
                 "fault_id": fault.get("id"),
