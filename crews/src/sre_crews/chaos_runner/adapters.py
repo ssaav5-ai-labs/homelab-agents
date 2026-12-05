@@ -772,8 +772,8 @@ class GrafanaAlerts:
         self._token = os.environ.get("GRAFANA_TOKEN", "")
 
     async def firing(self, since: datetime) -> list[dict[str, Any]]:
-        # Unverified against Grafana Cloud: which ruler API lists these alerts is
-        # checked in step 9's dry run; the path is configurable until then.
+        # The lab alerts are Grafana-managed (folder "homelab"), which this path
+        # lists; GRAFANA_ALERTS_PATH overrides it.
         path = os.environ.get("GRAFANA_ALERTS_PATH", "/api/prometheus/grafana/api/v1/alerts")
         url = f"{self._url}{path}"
         req = Request(url)
@@ -786,8 +786,9 @@ class GrafanaAlerts:
             return []
 
         alerts = []
-        for a in data.get("data", {}).get("alerts", []):
-            if a.get("state") != "firing":
+        listed = data.get("data", {}).get("alerts", [])
+        for a in listed:
+            if not is_firing_state(a.get("state")):
                 continue
             active_at = a.get("activeAt")
             if not active_at:
@@ -805,7 +806,21 @@ class GrafanaAlerts:
                     "startsAt": at,
                 }
             )
+        if listed and not alerts:
+            states = sorted({str(a.get("state")) for a in listed})
+            logger.warning(
+                "Grafana listed %d alerts, none firing since inject: states %s", len(listed), states
+            )
         return alerts
+
+
+def is_firing_state(state: Any) -> bool:
+    """Prometheus says "firing"; Grafana-managed rules say "Alerting", sometimes
+    with a reason such as "Alerting (NoData)". In step 9's dry run the runner
+    counted 0 alerts while ChaosLabPodNotReady was firing; accepting only
+    "firing" is the likely cause."""
+    s = str(state or "").strip().lower()
+    return s == "firing" or s.startswith("alerting")
 
 
 # ---------------------------------------------------------------------------

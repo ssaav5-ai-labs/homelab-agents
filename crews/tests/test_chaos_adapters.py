@@ -886,3 +886,74 @@ def test_inventory_lab_output_hides_expected_action(monkeypatch):
     text = _rr(inv.inventory_lab())
     assert "F1" in text
     assert "expected_action" not in text and "delete_pod" not in text
+
+
+# ---------------------------------------------------------------------------
+# GrafanaAlerts: Grafana-managed states
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    ("state", "firing"),
+    [
+        ("firing", True),
+        ("Alerting", True),
+        ("Alerting (NoData)", True),
+        ("alerting", True),
+        ("Pending", False),
+        ("Normal", False),
+        ("Normal (Error)", False),
+        ("inactive", False),
+        (None, False),
+    ],
+)
+def test_is_firing_state(state, firing):
+    assert _ad.is_firing_state(state) is firing
+
+
+def _grafana_alerts_response(alerts):
+    resp = MagicMock()
+    resp.read.return_value = json.dumps({"status": "success", "data": {"alerts": alerts}}).encode()
+    return resp
+
+
+def test_grafana_alerts_counts_grafana_managed_alerting(monkeypatch):
+    since = datetime(2026, 12, 5, 16, 37, 58, tzinfo=UTC)
+    listed = [
+        {
+            "labels": {"alertname": "ChaosLabPodNotReady", "namespace": "chaos-lab"},
+            "state": "Alerting",
+            "activeAt": "2026-12-05T16:40:20.123456789Z",
+        },
+        {
+            "labels": {"alertname": "LabSilent"},
+            "state": "Normal",
+            "activeAt": "0001-01-01T00:00:00Z",
+        },
+        {
+            "labels": {"alertname": "Old"},
+            "state": "Alerting",
+            "activeAt": "2026-12-05T10:00:00Z",
+        },
+    ]
+    monkeypatch.setenv("GRAFANA_URL", "https://grafana.example")
+    monkeypatch.setenv("GRAFANA_TOKEN", "t")
+    monkeypatch.setattr(_ad, "urlopen", lambda req, timeout: _grafana_alerts_response(listed))
+    got = asyncio.run(_ad.GrafanaAlerts().firing(since))
+    assert [a["alertname"] for a in got] == ["ChaosLabPodNotReady"]
+    assert got[0]["labels"]["namespace"] == "chaos-lab"
+    assert got[0]["startsAt"] == datetime(2026, 12, 5, 16, 40, 20, 123456, tzinfo=UTC)
+
+
+def test_grafana_alerts_logs_states_when_none_firing(monkeypatch, caplog):
+    since = datetime(2026, 12, 5, 16, 37, 58, tzinfo=UTC)
+    listed = [
+        {"labels": {"alertname": "X"}, "state": "Pending", "activeAt": "2026-12-05T16:40:00Z"}
+    ]
+    monkeypatch.setenv("GRAFANA_URL", "https://grafana.example")
+    monkeypatch.setenv("GRAFANA_TOKEN", "secret-token-value")
+    monkeypatch.setattr(_ad, "urlopen", lambda req, timeout: _grafana_alerts_response(listed))
+    with caplog.at_level(logging.WARNING, logger="chaos-runner.adapters"):
+        assert asyncio.run(_ad.GrafanaAlerts().firing(since)) == []
+    assert "['Pending']" in caplog.text
+    assert "secret-token-value" not in caplog.text
