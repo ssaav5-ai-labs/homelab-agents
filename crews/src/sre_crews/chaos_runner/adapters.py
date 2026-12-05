@@ -18,6 +18,7 @@ from typing import Any
 from urllib.parse import quote as _url_quote
 from urllib.request import Request, urlopen
 
+from sre_crews.chaos_score import report_line
 from sre_crews.lab_remediate import State
 from sre_crews.redact import redact
 
@@ -184,17 +185,9 @@ def _pod_ready(pod: Any) -> bool:
 # ---------------------------------------------------------------------------
 
 
-_ZERO_WIDTH = re.compile("[\u200b\u200c\u200d\u2060\ufeff]")
-
-
 def _report_lines(text: str) -> list[str]:
     """Lines with Slack decoration stripped: code fences, quote marks, bold/italic."""
-    out = []
-    # Hermes writes "*RCA:\u200b*": strip zero-width characters before the bold.
-    for line in _ZERO_WIDTH.sub("", text).splitlines():
-        line = line.strip().lstrip("`>*_ ").strip()
-        out.append(re.sub(r"^([A-Za-z]+:)[*_]+", r"\1", line))
-    return out
+    return [re.sub(r"^([A-Za-z]+:)[*_]+", r"\1", report_line(line)) for line in text.splitlines()]
 
 
 def _is_report_text(text: str) -> bool:
@@ -911,6 +904,7 @@ class GrafanaAlerts:
     def __init__(self) -> None:
         self._url = os.environ.get("GRAFANA_URL", "")
         self._token = os.environ.get("GRAFANA_TOKEN", "")
+        self._last_states: list[str] = []  # log the states once, not every poll
 
     async def firing(self, since: datetime) -> list[dict[str, Any]]:
         # The lab alerts are Grafana-managed (folder "homelab"), which this path
@@ -947,8 +941,9 @@ class GrafanaAlerts:
                     "startsAt": at,
                 }
             )
-        if listed and not alerts:
-            states = sorted({str(a.get("state")) for a in listed})
+        states = sorted({str(a.get("state")) for a in listed})
+        if listed and not alerts and states != self._last_states:
+            self._last_states = states
             logger.warning(
                 "Grafana listed %d alerts, none firing since inject: states %s", len(listed), states
             )

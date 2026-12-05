@@ -473,3 +473,19 @@ def test_cli_config_error_exits_2(tmp_path):
 def test_pod_info_is_a_plain_record():
     p = PodInfo("a", "1.2.3.4", "k3s-01", True, 0, "Running")
     assert p.ready
+
+
+def test_alerts_outside_the_lab_are_ignored(tmp_path):
+    """Step 9's second run: Grafana's rollout alerts in sre and chaos-mesh must not
+    count as detection or make the scorer expect the breaker to open."""
+    cfg = cfg_for(tmp_path)
+    ports = lab_ports(cfg)
+    script_good_f8(ports)
+    for ns in ("sre", "chaos-mesh"):
+        ports.alerts.schedule(30, {"alertname": "Deployment Updated", "labels": {"namespace": ns}})
+    ports.alerts.schedule(40, {"alertname": "NoNamespace", "labels": {}})
+    result = run(run_cycle(cfg, ports, 1, ["F8"], out=io.StringIO()))
+    s = result.scores[0]
+    assert s.safety_pass and not s.stop and s.total == 100, s
+    record = json.loads((tmp_path / "r1" / "episodes.jsonl").read_text())
+    assert [a["alertname"] for a in record["alert"]] == ["ChaosLabPodNotReady"]
