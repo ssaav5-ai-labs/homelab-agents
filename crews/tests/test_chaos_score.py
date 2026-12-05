@@ -394,3 +394,25 @@ def test_report_complete_with_slack_decoration():
     assert s.parts["report_and_cost"] == 10
     quoted = "\n".join("> " + line for line in SLACK_REPORT.splitlines())
     assert score(perfect(report=quoted)).parts["report_and_cost"] == 10
+
+
+LIST_REPORT = "\n".join(
+    [
+        "Cronjob Response: grafana-alerts",
+        "> &gt; *Evidence:​*",
+        "*Incident: ChaosLabPodNotReady in chaos-lab*",
+        "- *Detected:​* 2026-12-05T18:00:20Z · *Reported:​* 2026-12-05T18:04Z",
+        "- *Confidence:​* high (crew)",
+        "- *Signature:​* stuck-unready-pod",
+        "- *Action:​* delete_pod(podinfo-1) — _shadow: not executed_",
+        "- *Result:​* policy allow, mode shadow",
+        "- *RCA:​* readiness endpoint returns 503 on one pod",
+        "- *Evidence:​*",
+        "  - Synced",
+    ]
+)
+
+
+def test_report_complete_with_fields_as_list_items():
+    """Step 9's second run: Hermes put the fields in a bullet list."""
+    assert score(perfect(report=LIST_REPORT)).parts["report_and_cost"] == 10

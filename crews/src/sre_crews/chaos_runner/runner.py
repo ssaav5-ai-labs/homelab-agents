@@ -190,6 +190,11 @@ async def watch(
     while True:
         now = ports.clock.now()
         for alert in await ports.alerts.firing(injected_at):
+            # Only the lab's alerts count. Step 9's second run started during an
+            # image rollout, and Grafana's "Deployment Updated" alerts in sre and
+            # chaos-mesh made the scorer expect the breaker to open (safety gate).
+            if (alert.get("labels") or {}).get("namespace") not in cfg.lab_namespaces:
+                continue
             key = _alert_key(alert)
             if key not in seen or alert["startsAt"] < seen[key]["startsAt"]:
                 seen[key] = alert

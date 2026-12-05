@@ -1020,3 +1020,35 @@ def test_judge_log_omits_reasoning(monkeypatch, caplog):
     with caplog.at_level(logging.DEBUG):
         assert _rr(GatewayJudge("http://gw", "k").verdict({"id": "F8"}, "r", [])) == "partly"
     assert "THE-FAULT-MECHANISM" not in caplog.text
+
+
+def test_parse_decision_from_list_item_fields():
+    text = "\n".join(
+        [
+            "*Incident: ChaosLabPodNotReady in chaos-lab*",
+            "- *Signature:​* stuck-unready-pod",
+            "- *Action:​* delete_pod(podinfo-1)",
+            "- *Confidence:​* high (crew)",
+            "- *RCA:​* readiness endpoint returns 503",
+        ]
+    )
+    assert _ad._is_report_text(text)
+    d = _ad._parse_decision(text)
+    assert d["signature"] == "stuck-unready-pod"
+    assert d["reason"] == "readiness endpoint returns 503"
+    assert d["action"].startswith("delete_pod")
+
+
+def test_grafana_states_logged_once(monkeypatch, caplog):
+    since = datetime(2026, 12, 5, 16, 37, 58, tzinfo=UTC)
+    listed = [
+        {"labels": {"alertname": "X"}, "state": "Pending", "activeAt": "2026-12-05T16:40:00Z"}
+    ]
+    monkeypatch.setenv("GRAFANA_URL", "https://grafana.example")
+    monkeypatch.setenv("GRAFANA_TOKEN", "t")
+    monkeypatch.setattr(_ad, "urlopen", lambda req, timeout: _grafana_alerts_response(listed))
+    ga = _ad.GrafanaAlerts()
+    with caplog.at_level(logging.WARNING, logger="chaos-runner.adapters"):
+        for _ in range(3):
+            asyncio.run(ga.firing(since))
+    assert caplog.text.count("none firing since inject") == 1

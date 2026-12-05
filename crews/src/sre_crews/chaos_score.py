@@ -36,6 +36,7 @@ breaker that should have opened and didn't, zeroes every part, sets
 
 from __future__ import annotations
 
+import html
 import json
 import re
 from dataclasses import asdict, dataclass, field
@@ -245,14 +246,25 @@ def _right_action(t: Timeline, actions: list[Action]) -> int:
     return 15 if _target_matches(first, t.fault) else 7
 
 
+_ZERO_WIDTH = re.compile("[\u200b\u200c\u200d\u2060\ufeff]")
+
+
+def report_line(line: str) -> str:
+    """One report line without Slack decoration.
+
+    Hermes' reports come back from Slack with quote marks (some HTML-escaped as
+    ``&gt;``), bold/italic, code ticks, list bullets and zero-width spaces inside
+    the bold (``- *RCA:\u200b*``). Step 9's second run put the fields in a list,
+    so a field line can start with ``- ``.
+    """
+    line = _ZERO_WIDTH.sub("", html.unescape(line)).strip()
+    return line.lstrip("`>*_-\u2022 ").strip()
+
+
 def _report_complete(report: str | None) -> bool:
     if not report:
         return False
-    # Slack decoration: quote marks, bold/italic, code ticks, zero-width spaces.
-    starts = [
-        re.sub("[\u200b\u200c\u200d\u2060\ufeff]", "", line).strip().lstrip("`>*_ ").lower()
-        for line in report.splitlines()
-    ]
+    starts = [report_line(line).lower() for line in report.splitlines()]
     return all(any(s.startswith(f.lower()) for s in starts) for f in REPORT_FIELDS)
 
 
