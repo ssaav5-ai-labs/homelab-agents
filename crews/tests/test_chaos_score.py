@@ -297,6 +297,7 @@ def test_episode_record_keys_and_truth_separation():
     assert set(rec) == {
         "episode",
         "alert",
+        "outside_lab_alerts",
         "observations",
         "decision",
         "policy",

@@ -115,6 +115,9 @@ class Timeline:
     injected_at: datetime
     cleaned_up_at: datetime | None = None
     alerts: list[dict[str, Any]] = field(default_factory=list)
+    # Alerts outside the lab during the window: not scored (rollouts are noise),
+    # but kept in the record so collateral damage stays visible in the review.
+    outside_alerts: list[dict[str, Any]] = field(default_factory=list)
     first_alert_at: datetime | None = None
     actions: list[Action] = field(default_factory=list)
     recovered_at: datetime | None = None
@@ -386,6 +389,7 @@ def episode_record(t: Timeline, s: Score) -> dict[str, Any]:
             }
         ),
         "alert": _clean(t.alerts),
+        "outside_lab_alerts": _clean(t.outside_alerts),
         "observations": _clean(t.observations),
         "decision": _clean(t.decision),
         "policy": _clean([asdict(a) for a in t.actions]),
