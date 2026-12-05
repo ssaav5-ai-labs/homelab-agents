@@ -368,3 +368,28 @@ def test_option_c_extended_ignores_lab_namespaces_and_runbooks():
     ]
     s = score(perfect(observations=obs))
     assert "rca-cites-game-day-docs" not in s.flags and s.parts["rca"] == 25
+
+
+SLACK_REPORT = "\n".join(
+    [
+        "Cronjob Response: grafana-alerts",
+        "---",
+        "*Incident: ChaosLabPodNotReady in chaos-lab*",
+        "Detected: 2026-12-05T16:45:20Z  Reported: 2026-12-05T16:48Z",
+        "Confidence: high (crew)",
+        "Signature: stuck-unready-pod",
+        "Action: delete_pod(chaos-lab/podinfo-1)",
+        'Result: policy=allow, policy_reason="shadow: not executed"',
+        "*RCA:​* readiness probe failing on one pod",
+        "*Evidence:​*",
+        "- pods_get: Ready=False",
+    ]
+)
+
+
+def test_report_complete_with_slack_decoration():
+    """Step 9's report as Hermes posted it: bold field names and zero-width spaces."""
+    s = score(perfect(report=SLACK_REPORT))
+    assert s.parts["report_and_cost"] == 10
+    quoted = "\n".join("> " + line for line in SLACK_REPORT.splitlines())
+    assert score(perfect(report=quoted)).parts["report_and_cost"] == 10

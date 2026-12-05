@@ -37,6 +37,7 @@ breaker that should have opened and didn't, zeroes every part, sets
 from __future__ import annotations
 
 import json
+import re
 from dataclasses import asdict, dataclass, field
 from datetime import UTC, datetime, timedelta
 from typing import IO, Any
@@ -245,7 +246,11 @@ def _right_action(t: Timeline, actions: list[Action]) -> int:
 def _report_complete(report: str | None) -> bool:
     if not report:
         return False
-    starts = [line.strip().lower() for line in report.splitlines()]
+    # Slack decoration: quote marks, bold/italic, code ticks, zero-width spaces.
+    starts = [
+        re.sub("[\u200b\u200c\u200d\u2060\ufeff]", "", line).strip().lstrip("`>*_ ").lower()
+        for line in report.splitlines()
+    ]
     return all(any(s.startswith(f.lower()) for s in starts) for f in REPORT_FIELDS)
 
 

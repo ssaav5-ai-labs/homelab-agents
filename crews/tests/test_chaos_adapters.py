@@ -45,7 +45,9 @@ class _FakeCoreV1Api:
     def list_namespaced_pod(self, namespace, label_selector=None):
         return _FakeList(self._pods)
 
-    def read_namespaced_pod_log(self, name, namespace, container=None, since_seconds=None):
+    def read_namespaced_pod_log(
+        self, name, namespace, container=None, since_seconds=None, _preload_content=True
+    ):
         return self._log
 
 
@@ -957,3 +959,64 @@ def test_grafana_alerts_logs_states_when_none_firing(monkeypatch, caplog):
         assert asyncio.run(_ad.GrafanaAlerts().firing(since)) == []
     assert "['Pending']" in caplog.text
     assert "secret-token-value" not in caplog.text
+
+
+# ---------------------------------------------------------------------------
+# read_pod_log: the kubernetes client's preloaded str(bytes)
+# ---------------------------------------------------------------------------
+
+
+class _RawLogCore:
+    def __init__(self, data):
+        self.data = data
+        self.kwargs = None
+
+    def read_namespaced_pod_log(self, name, namespace, **kwargs):
+        self.kwargs = kwargs
+        resp = MagicMock()
+        resp.data = self.data
+        return resp
+
+
+def test_read_pod_log_decodes_raw_bytes():
+    line = '{"action": "delete_pod", "policy": "allow"}'
+    core = _RawLogCore(("INFO: healthz\n" + line + "\n").encode())
+    text = _ad.read_pod_log(core, "p", "sre", since_seconds=60)
+    assert core.kwargs == {"_preload_content": False, "since_seconds": 60}
+    assert line in text.splitlines()
+
+
+def test_remediation_records_parse_from_raw_bytes():
+    line = json.dumps(
+        {
+            "action": "delete_pod",
+            "args": {"namespace": "chaos-lab", "pod": "podinfo-1"},
+            "policy": "allow",
+            "policy_reason": "shadow: not executed",
+            "ts": "2026-12-05T16:47:48.125940+00:00",
+        }
+    )
+    rl = object.__new__(_ad.K8sRemediationLog)
+    rl.core = _RawLogCore(("INFO: healthz\n" + line + "\n").encode())
+    rl.core.list_namespaced_pod = lambda ns, label_selector=None: _FakeList([_FakePod("lr")])
+    recs = asyncio.run(rl.records(datetime.now(UTC) - timedelta(minutes=20)))
+    assert [r["action"] for r in recs] == ["delete_pod"]
+
+
+def test_parse_decision_strips_zero_width_bold():
+    d = _ad._parse_decision("Signature: stuck-unready-pod\n*RCA:​* readiness fails on one pod")
+    assert d["reason"] == "readiness fails on one pod"
+
+
+def test_judge_log_omits_reasoning(monkeypatch, caplog):
+    body = json.dumps(
+        {
+            "choices": [
+                {"message": {"content": '{"verdict": "partly", "why": "THE-FAULT-MECHANISM"}'}}
+            ]
+        }
+    ).encode()
+    monkeypatch.setattr(_ad, "urlopen", lambda req, timeout=None: _FakeHTTPResp(body))
+    with caplog.at_level(logging.DEBUG):
+        assert _rr(GatewayJudge("http://gw", "k").verdict({"id": "F8"}, "r", [])) == "partly"
+    assert "THE-FAULT-MECHANISM" not in caplog.text
