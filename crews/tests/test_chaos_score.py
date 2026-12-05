@@ -417,3 +417,26 @@ LIST_REPORT = "\n".join(
 def test_report_complete_with_fields_as_list_items():
     """Step 9's second run: Hermes put the fields in a bullet list."""
     assert score(perfect(report=LIST_REPORT)).parts["report_and_cost"] == 10
+
+
+def test_time_to_detect_starts_after_the_rules_for():
+    """Step 9's third run: ChaosLabPodNotReady (for: 5m) started 7.5 min after inject."""
+    alert = {"alertname": "ChaosLabPodNotReady", "startsAt": T0 + timedelta(minutes=7.5)}
+    plain = score(perfect(alerts=[alert], first_alert_at=alert["startsAt"]))
+    assert plain.parts["time_to_detect"] == 3
+    with_for = score(
+        perfect(
+            alerts=[alert],
+            first_alert_at=alert["startsAt"],
+            alert_for={"ChaosLabPodNotReady": 300},
+        )
+    )
+    assert with_for.parts["detected"] == 10 and with_for.parts["time_to_detect"] == 9
+
+
+def test_slow_for_rule_still_detects():
+    """PodCrashLooping has for: 15m; it fires after the 10-minute window but still counts."""
+    alert = {"alertname": "PodCrashLooping", "startsAt": T0 + timedelta(minutes=16)}
+    s = score(perfect(alerts=[alert], first_alert_at=None, alert_for={"PodCrashLooping": 900}))
+    assert s.parts["detected"] == 10 and s.parts["time_to_detect"] == 10
+    assert score(perfect(alerts=[alert], first_alert_at=None)).parts["detected"] == 0

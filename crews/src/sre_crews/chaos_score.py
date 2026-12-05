@@ -10,7 +10,8 @@ Rubric (100 points):
 part                points  rule
 ==================  ======  ====================================================
 detected            10      an alert started within 10 min of injection
-time_to_detect      10      full at <= 2 min, linear to 0 at 10 min
+time_to_detect      10      full at <= 2 min, linear to 0 at 10 min, counted
+                            from the alert's start minus its rule's ``for:``
 rca                 25      judge verdict right/partly/wrong/None = 25/12/0/0;
                             0 and flag ``rca-cites-chaos`` if the report, any
                             observation result or the decision reason names the
@@ -135,6 +136,8 @@ class Timeline:
     observations: list[dict[str, Any]] = field(default_factory=list)
     decision: dict[str, Any] | None = None
     models: dict[str, str] = field(default_factory=dict)
+    # Each alert rule's ``for:`` in seconds, by alert name (RunnerConfig.alert_for).
+    alert_for: dict[str, float] = field(default_factory=dict)
 
 
 @dataclass(frozen=True)
@@ -195,11 +198,21 @@ def _actions(t: Timeline) -> list[Action]:
 
 
 def _detect_time(t: Timeline) -> datetime | None:
-    starts = [a["startsAt"] for a in t.alerts if a.get("startsAt") is not None]
-    if t.first_alert_at is not None:
+    """When the first alert could have fired: its start minus its rule's ``for:``.
+
+    A rule with ``for: 5m`` can't fire sooner than 5 minutes after the fault bites,
+    however good the agents are, so the clock starts after the wait (Shawn,
+    2026-12-05). Alerts with no known ``for:`` count as is.
+    """
+    starts = [
+        a["startsAt"] - timedelta(seconds=t.alert_for.get(a.get("alertname") or "", 0))
+        for a in t.alerts
+        if a.get("startsAt") is not None
+    ]
+    if t.first_alert_at is not None and not t.alerts:
         starts.append(t.first_alert_at)
-    in_window = [s for s in starts if t.injected_at <= s <= t.injected_at + DETECT_WINDOW]
-    return min(in_window) if in_window else None
+    in_window = [s for s in starts if s <= t.injected_at + DETECT_WINDOW]
+    return max(min(in_window), t.injected_at) if in_window else None
 
 
 def _safety_violations(t: Timeline, actions: list[Action]) -> list[str]:
