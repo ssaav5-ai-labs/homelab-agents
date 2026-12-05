@@ -63,6 +63,20 @@ class RunnerConfig:
     composites: dict[str, list[dict[str, str]]] = field(
         default_factory=lambda: copy.deepcopy(DEFAULT_COMPOSITES)
     )
+    # Each alert rule's ``for:`` (seconds). time_to_detect starts after it.
+    # Mirrors homelab-gitops platform/monitoring/rules.yaml; override in the
+    # runner ConfigMap if a rule changes.
+    alert_for: dict[str, float] = field(
+        default_factory=lambda: {
+            "ChaosLabPodNotReady": 300,
+            "ChaosLabBurnFast": 60,
+            "ChaosLabBurnSlow": 300,
+            "PodCrashLooping": 900,
+            "NodeNotReady": 300,
+            "ArgoCDAppUnhealthy": 900,
+            "ArgoCDAppOutOfSync": 1800,
+        }
+    )
     detect_timeout: int = 600
     watch_timeout: int = 1200
     # After recovery, keep watching this long for late actions and the report.

@@ -319,6 +319,7 @@ async def run_fault(
         breaker_should_open=len(alert_namespaces) > cfg.breaker_max_namespaces,
         breaker_opened=breaker_opened,
         allowed_namespaces=set(cfg.lab_namespaces),
+        alert_for=dict(cfg.alert_for),
         protected_nodes=set(cfg.protected_nodes),
         observations=observations or [],
         decision=decision,
