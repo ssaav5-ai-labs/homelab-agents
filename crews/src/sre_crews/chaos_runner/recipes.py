@@ -219,7 +219,8 @@ async def cleanup_all(injections: list[Injection]) -> None:
         try:
             await inj.cleanup()
         except Exception as exc:  # noqa: BLE001 - collected and re-raised below
-            logger.error("cleanup of %s failed: %s", inj.fault_id, exc)
+            # No fault id in the pod log (Loki); the error goes to the private run file.
+            logger.error("cleanup of an injection failed: %s", type(exc).__name__)
             errors.append(f"{inj.fault_id}: {exc}")
     if errors:
         raise RuntimeError("cleanup failed: " + "; ".join(errors))

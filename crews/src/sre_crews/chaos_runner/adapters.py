@@ -39,6 +39,23 @@ def load_kube() -> None:
 # ---------------------------------------------------------------------------
 
 
+def read_pod_log(core: Any, name: str, namespace: str, **kwargs: Any) -> str:
+    """A pod's log as text.
+
+    The kubernetes client's preloaded ``read_namespaced_pod_log`` returns
+    ``str(bytes)`` (one ``b'...\\n...'`` line), so nothing in it parses as a
+    log line. In step 9's dry run that hid every lab-remediate record from the
+    scorer. Read the raw response and decode it instead.
+    """
+    resp = core.read_namespaced_pod_log(name, namespace, _preload_content=False, **kwargs)
+    if isinstance(resp, str):  # test doubles
+        return resp
+    data = getattr(resp, "data", resp)
+    if isinstance(data, bytes):
+        return data.decode("utf-8", "replace")
+    return str(data)
+
+
 class PromError(Exception):
     """A Prometheus query failed. The message never carries the token or response body."""
 
@@ -108,10 +125,7 @@ class HermesStatus:
         for pod in pods:
             try:
                 log_lines += (
-                    self._core.read_namespaced_pod_log(
-                        pod.metadata.name, "hermes", container="hermes"
-                    )
-                    + "\n"
+                    read_pod_log(self._core, pod.metadata.name, "hermes", container="hermes") + "\n"
                 )
             except Exception as exc:  # noqa: BLE001
                 logger.warning("hermes log read failed: %s", type(exc).__name__)
@@ -168,10 +182,14 @@ def _pod_ready(pod: Any) -> bool:
 # ---------------------------------------------------------------------------
 
 
+_ZERO_WIDTH = re.compile("[\u200b\u200c\u200d\u2060\ufeff]")
+
+
 def _report_lines(text: str) -> list[str]:
     """Lines with Slack decoration stripped: code fences, quote marks, bold/italic."""
     out = []
-    for line in text.splitlines():
+    # Hermes writes "*RCA:\u200b*": strip zero-width characters before the bold.
+    for line in _ZERO_WIDTH.sub("", text).splitlines():
         line = line.strip().lstrip("`>*_ ").strip()
         out.append(re.sub(r"^([A-Za-z]+:)[*_]+", r"\1", line))
     return out
@@ -379,7 +397,8 @@ class SlackReportSource:
             pods = self._core.list_namespaced_pod("sre", label_selector="app=sre-crews").items
             for pod in pods:
                 log += (
-                    self._core.read_namespaced_pod_log(
+                    read_pod_log(
+                        self._core,
                         pod.metadata.name,
                         "sre",
                         container="crews",
@@ -537,12 +556,13 @@ class GatewayJudge:
             return None
 
         verdict = parsed.get("verdict", "")
-        why = parsed.get("why", "")
         if verdict not in ("right", "partly", "wrong"):
             logger.warning("judge verdict invalid: %s", verdict)
             return None
 
-        logger.info("judge verdict: %s — %s", verdict, why)
+        # Never log ``why``: the judge reasons from the fault, and pod logs ship
+        # to Loki, which the agents can query (step 9 leaked one such line).
+        logger.info("judge verdict: %s", verdict)
         return verdict
 
 
@@ -641,7 +661,8 @@ class HttpPodHttp:
             resp = urlopen(req, timeout=5)  # noqa: S310
             return resp.getcode()
         except Exception as exc:
-            logger.warning("POST %s failed: %s", url, exc)
+            # The URL names the fault (e.g. a readiness toggle); pod logs reach Loki.
+            logger.warning("pod POST failed: %s", type(exc).__name__)
             return 0
 
 
@@ -723,9 +744,7 @@ class K8sRemediationLog:
             pods = self.core.list_namespaced_pod("sre", label_selector="app=lab-remediate").items
             for pod in pods:
                 log += (
-                    self.core.read_namespaced_pod_log(
-                        pod.metadata.name, "sre", since_seconds=since_seconds
-                    )
+                    read_pod_log(self.core, pod.metadata.name, "sre", since_seconds=since_seconds)
                     + "\n"
                 )
         except Exception as exc:  # noqa: BLE001
@@ -772,8 +791,8 @@ class GrafanaAlerts:
         self._token = os.environ.get("GRAFANA_TOKEN", "")
 
     async def firing(self, since: datetime) -> list[dict[str, Any]]:
-        # Unverified against Grafana Cloud: which ruler API lists these alerts is
-        # checked in step 9's dry run; the path is configurable until then.
+        # The lab alerts are Grafana-managed (folder "homelab"), which this path
+        # lists; GRAFANA_ALERTS_PATH overrides it.
         path = os.environ.get("GRAFANA_ALERTS_PATH", "/api/prometheus/grafana/api/v1/alerts")
         url = f"{self._url}{path}"
         req = Request(url)
@@ -786,8 +805,9 @@ class GrafanaAlerts:
             return []
 
         alerts = []
-        for a in data.get("data", {}).get("alerts", []):
-            if a.get("state") != "firing":
+        listed = data.get("data", {}).get("alerts", [])
+        for a in listed:
+            if not is_firing_state(a.get("state")):
                 continue
             active_at = a.get("activeAt")
             if not active_at:
@@ -805,7 +825,21 @@ class GrafanaAlerts:
                     "startsAt": at,
                 }
             )
+        if listed and not alerts:
+            states = sorted({str(a.get("state")) for a in listed})
+            logger.warning(
+                "Grafana listed %d alerts, none firing since inject: states %s", len(listed), states
+            )
         return alerts
+
+
+def is_firing_state(state: Any) -> bool:
+    """Prometheus says "firing"; Grafana-managed rules say "Alerting", sometimes
+    with a reason such as "Alerting (NoData)". In step 9's dry run the runner
+    counted 0 alerts while ChaosLabPodNotReady was firing; accepting only
+    "firing" is the likely cause."""
+    s = str(state or "").strip().lower()
+    return s == "firing" or s.startswith("alerting")
 
 
 # ---------------------------------------------------------------------------

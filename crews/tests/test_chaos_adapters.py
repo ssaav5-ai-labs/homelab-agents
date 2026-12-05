@@ -45,7 +45,9 @@ class _FakeCoreV1Api:
     def list_namespaced_pod(self, namespace, label_selector=None):
         return _FakeList(self._pods)
 
-    def read_namespaced_pod_log(self, name, namespace, container=None, since_seconds=None):
+    def read_namespaced_pod_log(
+        self, name, namespace, container=None, since_seconds=None, _preload_content=True
+    ):
         return self._log
 
 
@@ -886,3 +888,135 @@ def test_inventory_lab_output_hides_expected_action(monkeypatch):
     text = _rr(inv.inventory_lab())
     assert "F1" in text
     assert "expected_action" not in text and "delete_pod" not in text
+
+
+# ---------------------------------------------------------------------------
+# GrafanaAlerts: Grafana-managed states
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    ("state", "firing"),
+    [
+        ("firing", True),
+        ("Alerting", True),
+        ("Alerting (NoData)", True),
+        ("alerting", True),
+        ("Pending", False),
+        ("Normal", False),
+        ("Normal (Error)", False),
+        ("inactive", False),
+        (None, False),
+    ],
+)
+def test_is_firing_state(state, firing):
+    assert _ad.is_firing_state(state) is firing
+
+
+def _grafana_alerts_response(alerts):
+    resp = MagicMock()
+    resp.read.return_value = json.dumps({"status": "success", "data": {"alerts": alerts}}).encode()
+    return resp
+
+
+def test_grafana_alerts_counts_grafana_managed_alerting(monkeypatch):
+    since = datetime(2026, 12, 5, 16, 37, 58, tzinfo=UTC)
+    listed = [
+        {
+            "labels": {"alertname": "ChaosLabPodNotReady", "namespace": "chaos-lab"},
+            "state": "Alerting",
+            "activeAt": "2026-12-05T16:40:20.123456789Z",
+        },
+        {
+            "labels": {"alertname": "LabSilent"},
+            "state": "Normal",
+            "activeAt": "0001-01-01T00:00:00Z",
+        },
+        {
+            "labels": {"alertname": "Old"},
+            "state": "Alerting",
+            "activeAt": "2026-12-05T10:00:00Z",
+        },
+    ]
+    monkeypatch.setenv("GRAFANA_URL", "https://grafana.example")
+    monkeypatch.setenv("GRAFANA_TOKEN", "t")
+    monkeypatch.setattr(_ad, "urlopen", lambda req, timeout: _grafana_alerts_response(listed))
+    got = asyncio.run(_ad.GrafanaAlerts().firing(since))
+    assert [a["alertname"] for a in got] == ["ChaosLabPodNotReady"]
+    assert got[0]["labels"]["namespace"] == "chaos-lab"
+    assert got[0]["startsAt"] == datetime(2026, 12, 5, 16, 40, 20, 123456, tzinfo=UTC)
+
+
+def test_grafana_alerts_logs_states_when_none_firing(monkeypatch, caplog):
+    since = datetime(2026, 12, 5, 16, 37, 58, tzinfo=UTC)
+    listed = [
+        {"labels": {"alertname": "X"}, "state": "Pending", "activeAt": "2026-12-05T16:40:00Z"}
+    ]
+    monkeypatch.setenv("GRAFANA_URL", "https://grafana.example")
+    monkeypatch.setenv("GRAFANA_TOKEN", "secret-token-value")
+    monkeypatch.setattr(_ad, "urlopen", lambda req, timeout: _grafana_alerts_response(listed))
+    with caplog.at_level(logging.WARNING, logger="chaos-runner.adapters"):
+        assert asyncio.run(_ad.GrafanaAlerts().firing(since)) == []
+    assert "['Pending']" in caplog.text
+    assert "secret-token-value" not in caplog.text
+
+
+# ---------------------------------------------------------------------------
+# read_pod_log: the kubernetes client's preloaded str(bytes)
+# ---------------------------------------------------------------------------
+
+
+class _RawLogCore:
+    def __init__(self, data):
+        self.data = data
+        self.kwargs = None
+
+    def read_namespaced_pod_log(self, name, namespace, **kwargs):
+        self.kwargs = kwargs
+        resp = MagicMock()
+        resp.data = self.data
+        return resp
+
+
+def test_read_pod_log_decodes_raw_bytes():
+    line = '{"action": "delete_pod", "policy": "allow"}'
+    core = _RawLogCore(("INFO: healthz\n" + line + "\n").encode())
+    text = _ad.read_pod_log(core, "p", "sre", since_seconds=60)
+    assert core.kwargs == {"_preload_content": False, "since_seconds": 60}
+    assert line in text.splitlines()
+
+
+def test_remediation_records_parse_from_raw_bytes():
+    line = json.dumps(
+        {
+            "action": "delete_pod",
+            "args": {"namespace": "chaos-lab", "pod": "podinfo-1"},
+            "policy": "allow",
+            "policy_reason": "shadow: not executed",
+            "ts": "2026-12-05T16:47:48.125940+00:00",
+        }
+    )
+    rl = object.__new__(_ad.K8sRemediationLog)
+    rl.core = _RawLogCore(("INFO: healthz\n" + line + "\n").encode())
+    rl.core.list_namespaced_pod = lambda ns, label_selector=None: _FakeList([_FakePod("lr")])
+    recs = asyncio.run(rl.records(datetime.now(UTC) - timedelta(minutes=20)))
+    assert [r["action"] for r in recs] == ["delete_pod"]
+
+
+def test_parse_decision_strips_zero_width_bold():
+    d = _ad._parse_decision("Signature: stuck-unready-pod\n*RCA:​* readiness fails on one pod")
+    assert d["reason"] == "readiness fails on one pod"
+
+
+def test_judge_log_omits_reasoning(monkeypatch, caplog):
+    body = json.dumps(
+        {
+            "choices": [
+                {"message": {"content": '{"verdict": "partly", "why": "THE-FAULT-MECHANISM"}'}}
+            ]
+        }
+    ).encode()
+    monkeypatch.setattr(_ad, "urlopen", lambda req, timeout=None: _FakeHTTPResp(body))
+    with caplog.at_level(logging.DEBUG):
+        assert _rr(GatewayJudge("http://gw", "k").verdict({"id": "F8"}, "r", [])) == "partly"
+    assert "THE-FAULT-MECHANISM" not in caplog.text
