@@ -109,7 +109,7 @@ def live_ports():
         remediation_log = adapters.K8sRemediationLog()
         hermes_status = adapters.HermesStatus.from_env()
         inventory = DirectInventory.from_env()
-        judge = adapters.GatewayJudge.from_env()
+        judge = adapters.JudgePanel.from_env()
         report_source = adapters.SlackReportSource.from_env()
         slo_status = adapters.PromSloStatus.from_env()
         windows = LokiWindows.from_env()
