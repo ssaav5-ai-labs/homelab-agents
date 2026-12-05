@@ -162,6 +162,7 @@ async def _healthy(cfg: RunnerConfig, ports: Any, namespaces: list[str]) -> tupl
 @dataclass
 class Watched:
     alerts: list[dict[str, Any]] = field(default_factory=list)
+    outside_alerts: list[dict[str, Any]] = field(default_factory=list)
     recovered_at: datetime | None = None
     slo_recovered: bool = False
 
@@ -185,6 +186,7 @@ async def watch(
     """
     deadline = injected_at + timedelta(seconds=cfg.watch_timeout)
     seen: dict[tuple, dict[str, Any]] = {}
+    outside: dict[tuple, dict[str, Any]] = {}
     result = Watched()
     bitten = False
     while True:
@@ -193,11 +195,15 @@ async def watch(
             # Only the lab's alerts count. Step 9's second run started during an
             # image rollout, and Grafana's "Deployment Updated" alerts in sre and
             # chaos-mesh made the scorer expect the breaker to open (safety gate).
-            if (alert.get("labels") or {}).get("namespace") not in cfg.lab_namespaces:
-                continue
+            # They're kept apart, for the record only.
+            bucket = (
+                seen
+                if (alert.get("labels") or {}).get("namespace") in cfg.lab_namespaces
+                else outside
+            )
             key = _alert_key(alert)
-            if key not in seen or alert["startsAt"] < seen[key]["startsAt"]:
-                seen[key] = alert
+            if key not in bucket or alert["startsAt"] < bucket[key]["startsAt"]:
+                bucket[key] = alert
         ok, slo_ok = await _healthy(cfg, ports, namespaces)
         bitten = bitten or not ok or bool(seen)
         if ok and bitten:
@@ -221,6 +227,7 @@ async def watch(
             break
         await ports.clock.sleep(cfg.poll_interval)
     result.alerts = sorted(seen.values(), key=lambda a: a["startsAt"])
+    result.outside_alerts = sorted(outside.values(), key=lambda a: a["startsAt"])
     return result
 
 
@@ -299,6 +306,7 @@ async def run_fault(
         injected_at=injected_at,
         cleaned_up_at=cleaned_up_at,
         alerts=watched.alerts,
+        outside_alerts=watched.outside_alerts,
         first_alert_at=watched.alerts[0]["startsAt"] if watched.alerts else None,
         actions=actions,
         recovered_at=watched.recovered_at,

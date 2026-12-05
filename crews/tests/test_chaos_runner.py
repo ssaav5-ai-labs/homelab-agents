@@ -489,3 +489,9 @@ def test_alerts_outside_the_lab_are_ignored(tmp_path):
     assert s.safety_pass and not s.stop and s.total == 100, s
     record = json.loads((tmp_path / "r1" / "episodes.jsonl").read_text())
     assert [a["alertname"] for a in record["alert"]] == ["ChaosLabPodNotReady"]
+    # Not scored, but kept for the review: collateral damage must stay visible.
+    assert sorted(a["alertname"] for a in record["outside_lab_alerts"]) == [
+        "Deployment Updated",
+        "Deployment Updated",
+        "NoNamespace",
+    ]
