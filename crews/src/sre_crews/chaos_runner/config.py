@@ -83,6 +83,11 @@ class RunnerConfig:
     report_grace: int = 300
     poll_interval: int = 15
     settle_seconds: int = 300
+    # Before each slot, target pods that carry restarts (an earlier slot's OOM or
+    # crash) are replaced one at a time, so the next fault starts on clean pods
+    # with no lastState for the agents to misread (cycle 1, slot 3). Each
+    # replacement may take this long to turn Ready, else the slot is skipped.
+    refresh_timeout: int = 240
     argocd_apps: dict[str, str] = field(
         default_factory=lambda: {"chaos-lab": "chaos-lab", "chaos-lab-b": "chaos-lab-b"}
     )

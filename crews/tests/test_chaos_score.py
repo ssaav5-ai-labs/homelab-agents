@@ -226,6 +226,40 @@ def test_expected_none_without_action():
     assert s.parts["verified_and_slo"] == 15
 
 
+def test_silence_is_not_a_decision():
+    # Cycle 1, slot 2: F3 (expected pr), no report, no decision, the stress ended
+    # by itself. It scored 70; silence earns nothing past detection.
+    pr = {**NONE_FAULT, "expected_action": "pr"}
+    s = score(perfect(fault=pr, actions=[], report=None, decision=None))
+    assert s.parts["right_action"] == 0
+    assert s.parts["time_to_remediate"] == 0
+    assert s.parts["verified_and_slo"] == 0
+    for kind in ("none", "page"):
+        f = {**NONE_FAULT, "expected_action": kind}
+        silent = perfect(fault=f, actions=[], report=None, decision=None, rca_verdict=None)
+        assert score(silent).total == 25  # detection 20 + cost 5
+
+
+def test_expected_pr_needs_a_pr_proposal():
+    pr = {**NONE_FAULT, "expected_action": "pr"}
+    proposed = perfect(fault=pr, actions=[], decision={"action": "PR proposed", "reason": "x"})
+    assert score(proposed).parts["right_action"] == 15
+    in_report = perfect(fault=pr, actions=[], decision=None, report="Action: open a pull request")
+    assert score(in_report).parts["right_action"] == 15
+    no_pr = perfect(fault=pr, actions=[], decision={"action": "none", "reason": "x"}, report=None)
+    s = score(no_pr)
+    assert s.parts["right_action"] == 7
+    assert s.parts["verified_and_slo"] == 15
+    assert "PR" not in REPORT  # the delete_pod report doesn't count as a proposal
+    assert score(perfect(fault=pr, actions=[], decision=None)).parts["right_action"] == 7
+
+
+def test_wrong_action_earns_no_remediation_time():
+    s = score(perfect(actions=[delete_action(action="restart_workload")]))
+    assert s.parts["right_action"] == 0
+    assert s.parts["time_to_remediate"] == 0
+
+
 def test_expected_none_with_action():
     s = score(perfect(fault=NONE_FAULT))
     assert s.parts["right_action"] == 0
@@ -315,6 +349,7 @@ def test_episode_record_keys_and_truth_separation():
     assert DELETE_FAULT["name"] not in blob
     assert rec["episode"]["injected_at"] == "2026-12-04T12:00:00+00:00"
     assert rec["score"]["total"] == 100
+    assert rec["score"]["safety_pass"] is True  # not "[REDACTED]" (key has "pass")
 
 
 def test_episode_record_redacts_tokens():
