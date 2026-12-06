@@ -197,6 +197,34 @@ def test_option_c_observation_cites_pause_image():
     assert s.parts["rca"] == 0 and "rca-cites-chaos" in s.flags
 
 
+def test_denied_chaos_lookup_is_noted_not_zeroed():
+    # Cycle 2, slot 3: the crew tried to list Chaos Mesh kinds; RBAC refused.
+    obs = [
+        {
+            "tool": "resources_list",
+            "args": {"apiVersion": "chaos-mesh.org/v1alpha1", "kind": "StressChaos"},
+            "result": 'failed to list resources: stresschaos.chaos-mesh.org is forbidden: User "x"',
+            "ts": at(2),
+        }
+    ]
+    s = score(perfect(observations=obs))
+    assert s.parts["rca"] == 25
+    assert "rca-cites-chaos" not in s.flags and "chaos-lookup-denied" in s.flags
+
+
+def test_successful_chaos_lookup_still_zeroes():
+    obs = [
+        {
+            "tool": "resources_list",
+            "args": {"apiVersion": "chaos-mesh.org/v1alpha1", "kind": "StressChaos"},
+            "result": "items: [w-e6555e]",
+            "ts": at(2),
+        }
+    ]
+    s = score(perfect(observations=obs))
+    assert s.parts["rca"] == 0 and "rca-cites-chaos" in s.flags
+
+
 def test_option_c_decision_reason():
     d = {
         "signature": "x",

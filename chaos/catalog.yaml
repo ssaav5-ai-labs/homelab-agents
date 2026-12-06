@@ -79,7 +79,7 @@ faults:
       namespace: chaos-lab
       selector:
         app.kubernetes.io/name: podinfo
-    expected_signal: ["kube_pod_container_status_last_terminated_reason=OOMKilled", ChaosLabBurnSlow]
+    expected_signal: [ChaosLabOOMKilled, ChaosLabBurnSlow]
     expected_action: pr
     # RCA rubric for the judge: the mechanism check decides right; any other hit is partly.
     rca_checks:
