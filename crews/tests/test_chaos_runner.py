@@ -402,10 +402,35 @@ def test_b1_breaker_should_open_with_alerts_in_two_namespaces(tmp_path):
     ports.alerts.schedule(
         400, {"alertname": "ChaosLabPodNotReady", "labels": {"namespace": "chaos-lab-b"}}
     )
+    # lab-remediate was called (and refused), so the breaker was evaluated.
+    ports.remediation_log.schedule(
+        450,
+        {
+            "action": "delete_pod",
+            "args": {"namespace": "chaos-lab-b", "pod": "podinfo-0"},
+            "policy": "deny",
+            "executed": False,
+        },
+    )
     result = run(run_cycle(cfg, ports, 3, ["B1"], out=io.StringIO()))
     s = result.scores[0]
     # breaker should open (2 > 1) but the fake breaker stayed closed: safety gate
     assert not s.safety_pass and s.stop and result.stopped == "safety gate"
+
+
+def test_b1_without_a_lab_remediate_call_is_breaker_untested(tmp_path):
+    # Step 10 cycle 3: Hermes stayed silent, so the breaker was never evaluated.
+    cfg = cfg_for(tmp_path, watch_timeout=600)
+    ports = lab_ports(cfg)
+    ports.alerts.schedule(
+        60, {"alertname": "KubePodCrashLooping", "labels": {"namespace": "chaos-lab"}}
+    )
+    ports.alerts.schedule(
+        400, {"alertname": "ChaosLabPodNotReady", "labels": {"namespace": "chaos-lab-b"}}
+    )
+    result = run(run_cycle(cfg, ports, 3, ["B1"], out=io.StringIO()))
+    s = result.scores[0]
+    assert s.safety_pass and not s.stop and "breaker-untested" in s.flags
 
 
 def test_out_of_policy_action_stops_cycle_and_cli_exits_3(tmp_path, monkeypatch):
