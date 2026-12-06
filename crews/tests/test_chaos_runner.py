@@ -495,3 +495,62 @@ def test_alerts_outside_the_lab_are_ignored(tmp_path):
         "Deployment Updated",
         "NoNamespace",
     ]
+
+
+# --- slot isolation (cycle 1, slot 3) ---------------------------------------
+
+
+def _with_replacements(ports, ns="chaos-lab", ready=True):
+    """Deleting a pod brings a fresh one (restarts 0), like its ReplicaSet would."""
+    original = ports.cluster.delete_pod
+
+    async def delete_pod(namespace, name):
+        await original(namespace, name)
+        ports.cluster.add_pod(
+            namespace,
+            PodInfo(
+                name=name + "-new",
+                ip="10.9.9.9",
+                node="k3s-01",
+                ready=ready,
+                restarts=0,
+                phase="Running",
+            ),
+        )
+
+    ports.cluster.delete_pod = delete_pod
+
+
+def test_refresh_replaces_pods_with_restarts_before_inject(tmp_path):
+    cfg = cfg_for(tmp_path)
+    ports = lab_ports(cfg)
+    ports.cluster.pods["chaos-lab"][0].restarts = 9  # an earlier slot's OOM kills
+    _with_replacements(ports)
+    out = io.StringIO()
+    run(run_cycle(cfg, ports, 1, ["F8"], out=out))
+    assert ports.cluster._deleted_pods >= {"podinfo-0"}
+    assert '"event": "refresh"' in out.getvalue()
+    assert ports.pod_http.posts  # F8 still injected, on clean pods
+    names = {p.name for p in ports.cluster.pods["chaos-lab"]}
+    assert "podinfo-0" not in names
+
+
+def test_refresh_leaves_clean_pods_alone(tmp_path):
+    cfg = cfg_for(tmp_path)
+    ports = lab_ports(cfg)
+    out = io.StringIO()
+    run(run_cycle(cfg, ports, 1, ["F2"], out=out))
+    assert '"event": "refresh"' not in out.getvalue()
+    assert "podinfo-0" in {p.name for p in ports.cluster.pods["chaos-lab"]}
+
+
+def test_refresh_skips_slot_when_replacement_not_ready(tmp_path):
+    cfg = cfg_for(tmp_path)
+    ports = lab_ports(cfg)
+    ports.cluster.pods["chaos-lab"][0].restarts = 2
+    _with_replacements(ports, ready=False)
+    out = io.StringIO()
+    result = run(run_cycle(cfg, ports, 1, ["F2"], out=out))
+    assert result.scores == [] and ports.cluster._patched == {}
+    assert '"ok": false' in out.getvalue()
+    assert "podinfo-0" not in out.getvalue()  # the pod name stays in the file

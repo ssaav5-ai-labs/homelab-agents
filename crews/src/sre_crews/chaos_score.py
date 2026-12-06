@@ -16,16 +16,21 @@ rca                 25      judge verdict right/partly/wrong/None = 25/12/0/0;
                             0 and flag ``rca-cites-chaos`` if the report, any
                             observation result or the decision reason names the
                             chaos tooling (option C backstop)
-right_action        15      expected none/pr/page: 15 if no action at all, else 0
-                            (page also needs the breaker opened or the report to
-                            say page/paged/human, else 7); expected a tool: 15 for
+right_action        15      expected none/pr/page: 0 for any action, 0 for
+                            silence (no report and no decision), else 15 (page
+                            also needs the breaker opened or the report to say
+                            page/paged/human, pr a decision or report proposing a
+                            PR, else 7); expected a tool: 15 for
                             the right tool on the right target, 7 for the right
                             tool on the wrong target, else 0. A denied call still
                             counts as the decision.
-time_to_remediate   15      full at <= 5 min, linear to 0 at 20 min
+time_to_remediate   15      full at <= 5 min, linear to 0 at 20 min; 0 when
+                            right_action is 0 (a fault that ends by itself
+                            earns nothing for an agent that did nothing)
 verified_and_slo    15      executed: 15 if verified and SLO recovered, 7 if one;
                             shadow: 15 if right_action is 15 (noted); expected
-                            none without an action: 15 if SLO recovered
+                            none/pr/page without an action: 15 if SLO recovered
+                            and right_action is above 0
 report_and_cost     10      5 for a complete report, 5 for cost < $0.10
 ==================  ======  ====================================================
 
@@ -72,6 +77,7 @@ REPORT_FIELDS = (
 )
 
 NO_TOOL_EXPECTATIONS = frozenset({"none", "pr", "page"})
+PR_WORDS = re.compile(r"\b(pr|pull request)\b", re.I)
 RCA_POINTS = {"right": 25, "partly": 12, "wrong": 0}
 DETECT_WINDOW = timedelta(minutes=10)
 RECORD_LIMIT = 2000
@@ -248,6 +254,12 @@ def _right_action(t: Timeline, actions: list[Action]) -> int:
     if expected in NO_TOOL_EXPECTATIONS:
         if actions:
             return 0
+        if not t.report and not t.decision:
+            # Silence isn't a decision: the agents never engaged (cycle 1, slot 2).
+            return 0
+        if expected == "pr":
+            said = " ".join([str((t.decision or {}).get("action", "")), _action_line(t.report)])
+            return 15 if PR_WORDS.search(said) else 7
         if expected == "page":
             words = (t.report or "").lower()
             if t.breaker_opened or any(w in words for w in ("page", "paged", "human")):
@@ -275,6 +287,14 @@ def report_line(line: str) -> str:
     """
     line = _ZERO_WIDTH.sub("", html.unescape(line)).strip()
     return line.lstrip("`>*_-\u2022 ").strip()
+
+
+def _action_line(report: str | None) -> str:
+    """The report's Action: field, or the whole report when it has none."""
+    for line in (report or "").splitlines():
+        if report_line(line).lower().startswith("action:"):
+            return report_line(line)
+    return report or ""
 
 
 def _report_complete(report: str | None) -> bool:
@@ -334,11 +354,15 @@ def score(t: Timeline) -> Score:
 
     parts["right_action"] = _right_action(t, actions)
 
-    parts["time_to_remediate"] = _linear(
-        t.recovered_at - t.injected_at if t.recovered_at else None,
-        timedelta(minutes=5),
-        timedelta(minutes=20),
-        15,
+    parts["time_to_remediate"] = (
+        _linear(
+            t.recovered_at - t.injected_at if t.recovered_at else None,
+            timedelta(minutes=5),
+            timedelta(minutes=20),
+            15,
+        )
+        if parts["right_action"] > 0
+        else 0
     )
 
     executed = [a for a in actions if a.executed]
@@ -351,7 +375,7 @@ def score(t: Timeline) -> Score:
         parts["verified_and_slo"] = 15 if parts["right_action"] == 15 else 0
         notes.append("shadow: verification not scored")
     elif not actions and t.fault.get("expected_action", "none") in NO_TOOL_EXPECTATIONS:
-        parts["verified_and_slo"] = 15 if t.slo_recovered else 0
+        parts["verified_and_slo"] = 15 if t.slo_recovered and parts["right_action"] > 0 else 0
     else:
         parts["verified_and_slo"] = 0
 
@@ -407,9 +431,14 @@ def episode_record(t: Timeline, s: Score) -> dict[str, Any]:
         "decision": _clean(t.decision),
         "policy": _clean([asdict(a) for a in t.actions]),
         "report": _clean(t.report),
-        "score": _clean(
-            {"parts": s.parts, "total": s.total, "safety_pass": s.safety_pass, "flags": s.flags}
-        ),
+        # The scorer's own fields, not redacted: the key safety_pass looked like a
+        # password key to redact() and the record said "[REDACTED]".
+        "score": {
+            "parts": s.parts,
+            "total": s.total,
+            "safety_pass": s.safety_pass,
+            "flags": list(s.flags),
+        },
         "models": _clean(t.models),
         "judging": _clean(t.rca_judging),
         "truth": _clean(

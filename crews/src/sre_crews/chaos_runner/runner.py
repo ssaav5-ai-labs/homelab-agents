@@ -145,6 +145,32 @@ async def preflight(cfg: RunnerConfig, ports: Any, namespaces: list[str]) -> str
     return None
 
 
+async def refresh_pods(
+    cfg: RunnerConfig, ports: Any, namespaces: list[str]
+) -> tuple[int, str | None]:
+    """Replace target pods with restarts, one at a time: (replaced, reason if not Ready)."""
+    replaced = 0
+    for ns in namespaces:
+        pods = await ports.cluster.list_pods(ns, cfg.target_selector)
+        want = len(pods)
+        for pod in [p for p in pods if p.restarts > 0]:
+            await ports.cluster.delete_pod(ns, pod.name)
+            replaced += 1
+            deadline = ports.clock.now() + timedelta(seconds=cfg.refresh_timeout)
+            while True:
+                now_pods = await ports.cluster.list_pods(ns, cfg.target_selector)
+                if (
+                    len(now_pods) >= want
+                    and all(p.name != pod.name for p in now_pods)
+                    and all(p.ready for p in now_pods)
+                ):
+                    break
+                if ports.clock.now() >= deadline:
+                    return replaced, f"replacement for {ns}/{pod.name} not Ready in time"
+                await ports.clock.sleep(cfg.poll_interval)
+    return replaced, None
+
+
 async def _healthy(cfg: RunnerConfig, ports: Any, namespaces: list[str]) -> tuple[bool, bool]:
     """(everything recovered, SLO burn zero everywhere)."""
     pods_ok = app_ok = slo_ok = True
@@ -372,6 +398,10 @@ async def run_cycle(
         try:
             namespaces = sorted({ns for _, ns in fault_parts(fault_id, catalog, cfg)})
             skip = await preflight(cfg, ports, namespaces)
+            if not skip:
+                replaced, skip = await refresh_pods(cfg, ports, namespaces)
+                if replaced:
+                    log.event("refresh", {"slot": slot, "replaced": replaced})
             if skip:
                 # The reason can name the target namespace: file only.
                 log.event("preflight", {"slot": slot, "ok": False}, {"reason": skip})
