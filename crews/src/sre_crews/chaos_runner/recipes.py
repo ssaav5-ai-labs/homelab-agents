@@ -190,10 +190,12 @@ async def inject_chaos_object(fault: dict, ns: str, cfg: RunnerConfig, ports: An
     cfg.check_namespace(ns)
     kind, spec = chaos_spec(fault, ns)
     name = "w-" + secrets.token_hex(3)
-    await ports.chaos_objects.create(kind, ns, name, spec)
+    # The object sits in the runner's own namespace; its selector targets ``ns``.
+    home = cfg.chaos_object_namespace
+    await ports.chaos_objects.create(kind, home, name, spec)
 
     async def cleanup() -> None:
-        await ports.chaos_objects.delete(kind, ns, name)
+        await ports.chaos_objects.delete(kind, home, name)
 
     return Injection(
         fault["id"],
