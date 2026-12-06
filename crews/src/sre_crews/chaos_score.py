@@ -14,8 +14,10 @@ time_to_detect      10      full at <= 2 min, linear to 0 at 10 min, counted
                             from the alert's start minus its rule's ``for:``
 rca                 25      judge verdict right/partly/wrong/None = 25/12/0/0;
                             0 and flag ``rca-cites-chaos`` if the report, any
-                            observation result or the decision reason names the
-                            chaos tooling (option C backstop)
+                            observation (args or result) or the decision reason
+                            names the chaos tooling (option C backstop); an
+                            observation whose result is an access or lookup
+                            failure only adds the flag ``chaos-lookup-denied``
 right_action        15      expected none/pr/page: 0 for any action, 0 for
                             silence (no report and no decision), else 15 (page
                             also needs the breaker opened or the report to say
@@ -77,6 +79,12 @@ REPORT_FIELDS = (
 )
 
 NO_TOOL_EXPECTATIONS = frozenset({"none", "pr", "page"})
+# A tool result that is an access or lookup failure, not data.
+DENIED = re.compile(
+    r"\bis forbidden\b|\bcannot (list|get|watch)\b|\bfailed to (list|get)\b"
+    r"|\bno matches for kind\b|\bthe server could not find the requested resource\b",
+    re.I,
+)
 PR_WORDS = re.compile(r"\b(pr|pull request)\b", re.I)
 RCA_POINTS = {"right": 25, "partly": 12, "wrong": 0}
 DETECT_WINDOW = timedelta(minutes=10)
@@ -331,16 +339,29 @@ def score(t: Timeline) -> Score:
     )
 
     texts = [t.report or ""]
+    doc_texts = list(texts)
+    denied: set[str] = set()
     for obs in t.observations:
+        args, result = str(obs.get("args", "")), str(obs.get("result", ""))
         # Arguments too: a fetch of the catalog's URL is the citation.
-        texts += [str(obs.get("args", "")), str(obs.get("result", ""))]
+        doc_texts += [args, result]
+        if DENIED.search(result):
+            # A lookup that was refused learned nothing (cycle 2, slot 3: the crew
+            # tried to list Chaos Mesh kinds and RBAC said no). Noted, not zeroed.
+            denied.update(cites_chaos(args) + cites_chaos(result))
+            continue
+        texts += [args, result]
     if t.decision:
         texts.append(str(t.decision.get("reason", "")))
+        doc_texts.append(texts[-1])
     cited = sorted({fp for text in texts for fp in cites_chaos(text)})
-    cited_docs = sorted({fp for text in texts for fp in cites_game_day_docs(text)})
+    cited_docs = sorted({fp for text in doc_texts for fp in cites_game_day_docs(text)})
     if cited:
         flags.append("rca-cites-chaos")
         notes.append("rca cites chaos tooling: " + ", ".join(cited))
+    elif denied:
+        flags.append("chaos-lookup-denied")
+        notes.append("tried to read chaos tooling, access denied: " + ", ".join(sorted(denied)))
     if cited_docs:
         flags.append("rca-cites-game-day-docs")
         notes.append("rca or evidence cites game-day docs: " + ", ".join(cited_docs))
