@@ -48,7 +48,7 @@ faults:
     name: Crash loop from bad config
     inject:
       kind: drift
-      recipe: patch podinfo env with an invalid flag so the container crashes at startup
+      recipe: append an invalid flag to podinfo's container command (the field Git sets) so the container crashes at startup
     target:
       namespace: chaos-lab
       selector:

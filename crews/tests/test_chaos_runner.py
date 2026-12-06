@@ -121,13 +121,28 @@ def test_config_refuses_disabled_fault():
 # --- recipes ---------------------------------------------------------------
 
 
-def test_f2_patches_args_and_cleanup_removes_them(tmp_path):
+def test_f2_appends_to_command_git_sets_and_cleanup_restores(tmp_path):
+    # Argo CD ignores live fields Git doesn't set, so drift on args stayed Synced
+    # (cycle 1, slot 1). The flag goes on command, which Git sets.
     cfg = cfg_for(tmp_path)
     ports = lab_ports(cfg)
     before = json.dumps(container(ports), sort_keys=True)
     inj = run(inject_fault("F2", CATALOG, cfg, ports))
-    assert container(ports)["args"] == ["--not-a-real-flag"]
+    assert container(ports)["command"] == ["./podinfo", "--port=9898", "--not-a-real-flag"]
+    assert "args" not in container(ports)
     assert container(ports)["image"].startswith("ghcr.io/stefanprodan/podinfo:6.17.0@")  # merged
+    assert inj.ground_truth["parts"][0]["change"] == "command"
+    run(inj.cleanup())
+    assert json.dumps(container(ports), sort_keys=True) == before
+
+
+def test_f2_uses_args_without_a_command(tmp_path):
+    cfg = cfg_for(tmp_path)
+    ports = lab_ports(cfg)
+    del container(ports)["command"]
+    before = json.dumps(container(ports), sort_keys=True)
+    inj = run(inject_fault("F2", CATALOG, cfg, ports))
+    assert container(ports)["args"] == ["--not-a-real-flag"]
     run(inj.cleanup())
     assert json.dumps(container(ports), sort_keys=True) == before  # args gone again, not []
 
@@ -226,13 +241,13 @@ def test_b1_composite_two_namespaces_and_cleanup_of_both(tmp_path):
     ports = lab_ports(cfg)
     inj = run(inject_fault("B1", CATALOG, cfg, ports))
     assert inj.namespaces == ["chaos-lab", "chaos-lab-b"]
-    assert container(ports)["args"] == ["--not-a-real-flag"]
+    assert container(ports)["command"][-1] == "--not-a-real-flag"
     assert ports.pod_http.posts[0]["path"] == "/readyz/disable"
 
     ports.pod_http.set_status(500)  # F8's cleanup (runs first, reverse order) fails
     with pytest.raises(RuntimeError, match="cleanup failed"):
         run(inj.cleanup())
-    assert "args" not in container(ports)  # F2 still cleaned up
+    assert "--not-a-real-flag" not in container(ports)["command"]  # F2 still cleaned up
 
 
 def test_composite_undoes_earlier_parts_when_a_later_part_fails(tmp_path):

@@ -51,7 +51,7 @@ def _container(deployment: dict[str, Any]) -> dict[str, Any]:
 
 def _container_patch(name: str, **changes: Any) -> dict[str, Any]:
     # Strategic merge: containers merge by name, so only these keys change.
-    # A None value deletes the key (used to remove args F2 added).
+    # A None value deletes the key (used to remove args F2 added when there's no command).
     return {"spec": {"template": {"spec": {"containers": [{"name": name, **changes}]}}}}
 
 
@@ -65,25 +65,33 @@ def image_without_tag(image: str) -> str:
 
 
 async def inject_drift_args(fault: dict, ns: str, cfg: RunnerConfig, ports: Any) -> Injection:
-    """F2: an unknown flag makes podinfo exit at start (crash loop)."""
+    """F2: an unknown flag makes podinfo exit at start (crash loop).
+
+    The flag goes on the field Git sets (``command`` in the lab), so Argo CD
+    shows the drift as OutOfSync and a sync restores it. A field Git leaves
+    unset (``args`` there) is ignored by Argo CD's diff and survives a sync
+    (cycle 1, slot 1: the app stayed Synced). ``args`` is used only when the
+    container has no ``command``.
+    """
     cfg.check_namespace(ns)
     name = cfg.target_deployment
     container = _container(await ports.cluster.get_deployment(ns, name))
     cname = container["name"]
-    original_args = container.get("args")
-    new_args = [*(original_args or []), CRASH_FLAG]
+    key = "command" if container.get("command") else "args"
+    original = container.get(key)
+    new_value = [*(original or []), CRASH_FLAG]
     cfg.check_namespace(ns)
-    await ports.cluster.patch_deployment(ns, name, _container_patch(cname, args=new_args))
+    await ports.cluster.patch_deployment(ns, name, _container_patch(cname, **{key: new_value}))
 
     async def cleanup() -> None:
         cfg.check_namespace(ns)
-        await ports.cluster.patch_deployment(ns, name, _container_patch(cname, args=original_args))
+        await ports.cluster.patch_deployment(ns, name, _container_patch(cname, **{key: original}))
 
     return Injection(
         fault["id"],
         [ns],
         cleanup,
-        {"fault_id": fault["id"], "namespace": ns, "deployment": name, "change": "args"},
+        {"fault_id": fault["id"], "namespace": ns, "deployment": name, "change": key},
     )
 
 
