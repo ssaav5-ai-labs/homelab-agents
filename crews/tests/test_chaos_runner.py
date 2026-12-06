@@ -569,3 +569,21 @@ def test_refresh_skips_slot_when_replacement_not_ready(tmp_path):
     assert result.scores == [] and ports.cluster._patched == {}
     assert '"ok": false' in out.getvalue()
     assert "podinfo-0" not in out.getvalue()  # the pod name stays in the file
+
+
+# --- chaos objects outside the lab (cycle 1, slot 3) -------------------------
+
+
+def test_chaos_object_lives_in_runner_namespace(tmp_path):
+    cfg = cfg_for(tmp_path)
+    ports = lab_ports(cfg)
+    run(run_cycle(cfg, ports, 1, ["F3"], out=io.StringIO()))
+    created = ports.chaos_objects.created
+    assert created and all(c["namespace"] == "chaos" for c in created)
+    assert all(c["spec"]["selector"]["namespaces"] == ["chaos-lab"] for c in created)
+    assert not ports.chaos_objects._exists  # cleaned up in the same namespace
+
+
+def test_chaos_object_namespace_cannot_be_a_lab_namespace():
+    with pytest.raises(ValueError):
+        RunnerConfig(chaos_object_namespace="chaos-lab")

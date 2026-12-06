@@ -91,6 +91,10 @@ class RunnerConfig:
     argocd_apps: dict[str, str] = field(
         default_factory=lambda: {"chaos-lab": "chaos-lab", "chaos-lab-b": "chaos-lab-b"}
     )
+    # Chaos Mesh objects live here, not in the lab: their Events (which name the
+    # kind and the object) then land outside the namespace the agents
+    # investigate. The selector still targets the lab namespace (cycle 1, slot 3).
+    chaos_object_namespace: str = "chaos"
     target_deployment: str = "podinfo"
     target_selector: str = "app.kubernetes.io/name=podinfo"
     podinfo_port: int = 9898
@@ -107,6 +111,8 @@ class RunnerConfig:
         self._validate()
 
     def _validate(self) -> None:
+        if self.chaos_object_namespace in self.lab_namespaces:
+            raise ValueError("chaos_object_namespace must not be a lab namespace")
         bad = set(self.lab_namespaces) & self.never_namespaces
         if bad:
             raise ValueError(f"lab_namespaces includes never-namespaces: {sorted(bad)}")
