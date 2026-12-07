@@ -49,9 +49,15 @@ def test_tools_and_read_only_annotations():
         "weekly_capacity_report",
         "inventory_lab",
         "find_runbook",
+        "incident_report",
     }
-    for tool in by_name.values():
-        assert tool.annotations.readOnlyHint is True
+    # incident_report writes its own report file and nothing in the cluster.
+    for name, tool in by_name.items():
+        if name == "incident_report":
+            assert tool.annotations.readOnlyHint is False
+            assert tool.annotations.destructiveHint is False
+        else:
+            assert tool.annotations.readOnlyHint is True
 
 
 def test_investigate_builds_with_stub_llm(monkeypatch):
