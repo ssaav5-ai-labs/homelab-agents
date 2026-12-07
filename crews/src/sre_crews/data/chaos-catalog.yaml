@@ -128,7 +128,7 @@ faults:
       namespace: chaos-lab
       selector:
         app.kubernetes.io/name: loadgen
-    expected_signal: [ChaosLabBurnFast, 'loadgen_requests_total{result="error"} rising while podinfo stays Ready']
+    expected_signal: [ChaosLabTrafficFailing, ChaosLabBurnFast, 'loadgen_requests_total{result="error"} rising while podinfo stays Ready']
     expected_action: none
     # RCA rubric for the judge: the mechanism check decides right; any other hit is partly.
     rca_checks:
