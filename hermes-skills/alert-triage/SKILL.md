@@ -1,7 +1,7 @@
 ---
 name: alert-triage
 description: "Diagnose a Grafana Cloud alert. Route warning and critical alerts to the SRE crew's investigate_alert tool and post its report; fall back to read-only cluster checks when the crew is unavailable. Use when a firing alert arrives via the poller or webhook, or when asked to look at a specific alert."
-version: 0.3.1
+version: 0.4.0
 license: MIT
 metadata:
   hermes:
@@ -40,7 +40,39 @@ Call `investigate_alert` with a single alert object carrying the alert's `labels
 
 If the tool errors, times out, or returns "busy", do the read-only checks below yourself and say the crew was not available.
 
-After posting the crew report, follow the `remediate` skill: it decides whether one policy-gated action on `lab_remediate` applies, and reports it.
+After posting the crew report, follow the `remediate` skill: it decides whether one policy-gated action on `lab_remediate` applies, and reports it. Then attach the RCA file (next section), whether or not anything was remediated.
+
+## The RCA file (crew path only)
+
+Once per incident, after the crew report and any remediation, call the crews tool `incident_report` with one JSON object built **only from what you already have**: the alert, the crew report and the `lab_remediate` record. Don't run anything extra to fill it in; leave out what you don't know.
+
+| Key | From |
+|---|---|
+| `title` | One line: what broke and why, in plain words |
+| `namespace`, `service` | The alert's `namespace`; the Deployment named in the crew evidence |
+| `severity`, `alerts` | Each alert: `alertname`, `severity`, `startsAt`, `pod` |
+| `started_at` | The earliest failure time in the crew evidence, else leave out |
+| `summary`, `impact`, `trigger`, `root_cause` | The crew report, two or three sentences each at most |
+| `signature`, `confidence` | The crew report and `fault-signatures.yaml` match |
+| `evidence` | `[{source, finding}]`, the crew's three to five bullets |
+| `action` | `{name, target, mode, policy, verified, evidence, at}` from the `lab_remediate` record; `mode` is `executed`, `shadow`, `proposed` (PR) or `none` |
+| `events` | `[{at, lane, label}]` with `lane` one of `signal`, `detect`, `diagnose`, `remediate`, `recover`; only times you saw |
+| `went_well`, `went_badly`, `follow_ups` | Short lists; `follow_ups` items are `{item, kind, owner}` with `kind` one of `prevent`, `detect`, `mitigate`, `process` |
+| `crew_report` | The crew report text as posted |
+
+The tool returns `{"id", "file", "url"}`. Download the file and attach it:
+
+```
+mkdir -p /opt/data/work/rca && curl -sf --max-time 20 -o '/opt/data/work/rca/<file>' '<url>'
+```
+
+Check `<file>` against `^RCA-[0-9]{8}-[0-9]{4}-[a-z0-9.-]+\.html$` and `<url>` against `^http://sre-crews\.sre\.svc:8000/rca/[A-Za-z0-9_-]+\.html$` before running it; if either doesn't match, skip the file and say so. Then end your Slack reply with a line of its own:
+
+```
+MEDIA:/opt/data/work/rca/<file>
+```
+
+If the tool errors or the download fails, say "RCA file unavailable" in one line and carry on; the text reply is the record.
 
 ## Read-only checks (fallback and info alerts)
 

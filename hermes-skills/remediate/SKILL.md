@@ -1,7 +1,7 @@
 ---
 name: remediate
 description: "After the SRE crew diagnoses an alert with medium or high confidence, pick at most one remediation from fault-signatures.yaml and call it on the lab_remediate server (unattended, policy-gated: ADR-0040), then report action, evidence and verification. Use right after alert-triage posts a crew report. Never for anything the signatures don't cover."
-version: 0.1.2
+version: 0.1.3
 license: MIT
 metadata:
   hermes:
@@ -85,6 +85,8 @@ Result: <policy, policy_reason; executed; verified + evidence>
 RCA: <two or three sentences: what broke and why, from the evidence>
 Evidence: <three to five bullets with the commands and what they showed>
 ```
+
+Then go back to `alert-triage` for the RCA file: it takes this report and the `lab_remediate` record as input.
 
 ## Limits
 

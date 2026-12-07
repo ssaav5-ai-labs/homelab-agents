@@ -19,9 +19,11 @@ from mcp.server.transport_security import TransportSecuritySettings
 from mcp.types import ToolAnnotations
 from starlette.middleware.base import BaseHTTPMiddleware
 from starlette.requests import Request
-from starlette.responses import JSONResponse
+from starlette.responses import HTMLResponse, JSONResponse
 
 from .capacity import weekly_capacity_report as _weekly_capacity_report
+from .incident_report import incident_report as _incident_report
+from .incident_report import read_page as _read_rca_page
 from .inventory import inventory_lab as _inventory_lab
 from .investigate import investigate_alert as _investigate_alert
 from .tools import find_runbook as _find_runbook
@@ -112,9 +114,41 @@ def find_runbook(topic: str) -> str:
     return _find_runbook(topic)
 
 
+@mcp.tool(annotations=ToolAnnotations(readOnlyHint=False, destructiveHint=False))
+async def incident_report(report: dict[str, Any]) -> str:
+    """Render the incident's RCA as an HTML file and return where to download it.
+
+    Call once per incident, after the crew report and any lab_remediate action.
+    ``report`` keys (all optional, times ISO 8601 or HH:MM:SS UTC): title,
+    namespace, service (the Deployment), severity, status, started_at,
+    detected_at, reported_at, resolved_at, summary, impact, trigger,
+    root_cause, signature, confidence, alerts [{alertname, severity, startsAt,
+    pod}], action {name, target, mode: executed|shadow|proposed|none, policy,
+    verified, evidence, at}, events [{at, lane: signal|detect|diagnose|
+    remediate|recover, label, detail}], evidence [{source, finding}],
+    contributing, went_well, went_badly [strings], follow_ups [{item, kind,
+    owner}], crew_report, user_errors_pct. Returns JSON {id, file, url}.
+    Changes nothing in the cluster; only writes the report file.
+    """
+    try:
+        return await _incident_report(report)
+    except Exception as exc:  # noqa: BLE001
+        logger.error("call=incident_report outcome=error error=%s", exc)
+        return f"error: {exc}"
+
+
 @mcp.custom_route("/healthz", methods=["GET"])
 async def healthz(request: Request) -> JSONResponse:  # noqa: ARG001
     return JSONResponse({"status": "ok"})
+
+
+@mcp.custom_route("/rca/{key}.html", methods=["GET"])
+async def rca_page(request: Request) -> Any:
+    """The report file. The key is 32 random characters, so the URL is the credential."""
+    page = _read_rca_page(request.path_params.get("key", ""))
+    if page is None:
+        return JSONResponse({"error": "not found"}, status_code=404)
+    return HTMLResponse(page, headers={"Cache-Control": "no-store", "X-Robots-Tag": "noindex"})
 
 
 def _authorized(request: Request) -> bool:
@@ -125,7 +159,7 @@ def _authorized(request: Request) -> bool:
 
 class BearerAuthMiddleware(BaseHTTPMiddleware):
     async def dispatch(self, request: Request, call_next: Any) -> Any:
-        if request.url.path == "/healthz":
+        if request.url.path == "/healthz" or request.url.path.startswith("/rca/"):
             return await call_next(request)
         if not _authorized(request):
             return JSONResponse({"error": "unauthorized"}, status_code=401)
