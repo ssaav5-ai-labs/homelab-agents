@@ -69,6 +69,8 @@ class RunnerConfig:
     alert_for: dict[str, float] = field(
         default_factory=lambda: {
             "ChaosLabPodNotReady": 300,
+            "ChaosLabOOMKilled": 0,
+            "ChaosLabTrafficFailing": 60,
             "ChaosLabBurnFast": 60,
             "ChaosLabBurnSlow": 300,
             "PodCrashLooping": 900,
