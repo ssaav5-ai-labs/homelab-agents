@@ -1,0 +1,14 @@
+# Security boundary (ADR-0044): changes here need the human operator's review.
+# Keep in step with BOUNDARY_GLOBS in scripts/check-boundary.py.
+/hermes-skills/remediate/                    @ssaav5
+/crews/src/sre_crews/lab_remediate.py        @ssaav5
+/crews/src/sre_crews/lab_actions.py          @ssaav5
+/crews/src/sre_crews/chaos_score.py          @ssaav5
+/crews/src/sre_crews/chaos_runner/           @ssaav5
+/crews/src/sre_crews/data/chaos-catalog.yaml @ssaav5
+/chaos/                                      @ssaav5
+/egress-proxy/                               @ssaav5
+/.github/                                    @ssaav5
+/scripts/check-boundary.py                   @ssaav5
+/scripts/check-skills.sh                     @ssaav5
+/scripts/check-chaos-catalog.py              @ssaav5
