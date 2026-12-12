@@ -1000,3 +1000,62 @@ class JudgeStub:
 class InventoryStub:
     async def rank(self, exclude_windows: list[tuple[datetime, datetime]]) -> list[str]:
         raise NotImplementedError("Inventory: real ranking needs cluster access (later PR)")
+
+
+# ---------------------------------------------------------------------------
+# SlackApprovals
+# ---------------------------------------------------------------------------
+
+
+class SlackApprovals:
+    """Cards in the private approvals channel (ADR-0044); see approvals.py.
+
+    The token needs chat:write and groups:history, and the app must be a member
+    of the channel. Only ``operator`` (a Slack user ID) can label an episode.
+    """
+
+    def __init__(self, token: str, channel: str, operator: str) -> None:
+        self._token = token
+        self._channel = channel
+        self.operator = operator
+
+    @classmethod
+    def from_env(cls) -> Any:
+        from .approvals import NoApprovals
+
+        token = os.environ.get("SLACK_APPROVALS_TOKEN", "")
+        channel = os.environ.get("SLACK_APPROVALS_CHANNEL_ID", "")
+        operator = os.environ.get("OPERATOR_SLACK_USER_ID", "")
+        if not (token and channel and operator):
+            logger.warning("approvals channel not configured: no cards will be posted")
+            return NoApprovals()
+        return cls(token, channel, operator)
+
+    def _call(self, method: str, body: dict[str, Any] | None, query: str = "") -> Any:
+        url = f"https://slack.com/api/{method}" + (f"?{query}" if query else "")
+        data = json.dumps(body).encode() if body is not None else None
+        req = Request(url, data=data, method="POST" if body is not None else "GET")
+        req.add_header("Authorization", f"Bearer {self._token}")
+        if body is not None:
+            req.add_header("Content-Type", "application/json; charset=utf-8")
+        try:
+            with urlopen(req, timeout=10) as resp:  # noqa: S310
+                out = json.loads(resp.read())
+        except Exception as exc:  # noqa: BLE001
+            logger.warning("Slack %s failed: %s", method, type(exc).__name__)
+            return None
+        if not out.get("ok"):
+            logger.warning("Slack %s returned: %s", method, out.get("error", "unknown"))
+            return None
+        return out
+
+    async def post(self, text: str) -> str | None:
+        out = self._call("chat.postMessage", {"channel": self._channel, "text": text})
+        return out.get("ts") if out else None
+
+    async def replies(self, ts: str) -> list[tuple[str, str]]:
+        query = f"channel={_url_quote(self._channel)}&ts={_url_quote(ts)}&limit=50"
+        out = self._call("conversations.replies", None, query)
+        msgs = (out or {}).get("messages") or []
+        # The first message is the card itself.
+        return [(m.get("user", ""), m.get("text", "")) for m in msgs if m.get("ts") != ts]

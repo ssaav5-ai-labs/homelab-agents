@@ -114,6 +114,7 @@ def live_ports():
         slo_status = adapters.PromSloStatus.from_env()
         windows = LokiWindows.from_env()
         records = GitHubRecords.from_env()
+        approvals = adapters.SlackApprovals.from_env()
 
     return Ports()
 

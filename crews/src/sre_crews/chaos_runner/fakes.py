@@ -368,6 +368,7 @@ class FakePorts:
     slo_status: FakeSloStatus
     windows: Any = None  # None: windows come from run logs in output_dir
     records: Any = None
+    approvals: Any = None
 
 
 def make_fake_ports(ranking: list[str] | None = None) -> FakePorts:
@@ -396,6 +397,7 @@ def make_fake_ports(ranking: list[str] | None = None) -> FakePorts:
         report_source=report,
         slo_status=slo,
         records=FakeRecords(),
+        approvals=FakeApprovals(),
     )
 
 
@@ -470,3 +472,22 @@ Action: delete_pod chaos-lab/podinfo-0
 Result: replacement Ready, burn rate back to 0
 RCA: readiness endpoint returned 503
 Evidence: pods_list, events_list"""
+
+
+class FakeApprovals:
+    """Approvals channel that keeps the cards it was given and scripted replies."""
+
+    def __init__(self, operator: str = "U-OPERATOR") -> None:
+        self.operator = operator
+        self.posted: list[str] = []
+        self._replies: dict[str, list[tuple[str, str]]] = {}
+
+    async def post(self, text: str) -> str | None:
+        self.posted.append(text)
+        return f"ts-{len(self.posted)}"
+
+    def reply(self, ts: str, user: str, text: str) -> None:
+        self._replies.setdefault(ts, []).append((user, text))
+
+    async def replies(self, ts: str) -> list[tuple[str, str]]:
+        return list(self._replies.get(ts, []))
