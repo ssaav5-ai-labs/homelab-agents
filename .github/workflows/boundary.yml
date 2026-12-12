@@ -1,0 +1,35 @@
+name: boundary
+# Label PRs that cross the agents' security boundary (ADR-0044).
+# Auto-merge refuses any PR labelled needs-human; a human reviews it instead.
+on:
+  pull_request:
+    types: [opened, synchronize, reopened]
+permissions:
+  contents: read
+  pull-requests: write
+  issues: write
+jobs:
+  boundary:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: install pyyaml
+        run: python3 -m pip install --quiet pyyaml==6.0.2
+
+      - name: check boundary
+        id: check
+        run: scripts/check-boundary.py "origin/${{ github.base_ref }}" --github
+
+      - name: label
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR: ${{ github.event.pull_request.number }}
+        run: |
+          if [ "${{ steps.check.outputs.needs_human }}" = "true" ]; then
+            gh pr edit "$PR" --add-label needs-human
+          else
+            gh pr edit "$PR" --remove-label needs-human || true
+          fi

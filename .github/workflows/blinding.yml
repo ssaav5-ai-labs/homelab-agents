@@ -1,0 +1,21 @@
+name: blinding
+# Fail skill PRs that would leak the game-day answer key (ADR-0044).
+on:
+  pull_request:
+    paths:
+      - "hermes-skills/**"
+permissions:
+  contents: read
+jobs:
+  blinding:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: install pyyaml
+        run: python3 -m pip install --quiet pyyaml==6.0.2
+
+      - name: check blinding
+        run: scripts/check-blinding.py "origin/${{ github.base_ref }}"
