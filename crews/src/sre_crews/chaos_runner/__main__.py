@@ -39,7 +39,46 @@ def _parser() -> argparse.ArgumentParser:
     p.add_argument(
         "--live", action="store_true", help="act on the cluster (default: dry run on fakes)"
     )
+    p.add_argument(
+        "--test-approvals",
+        action="store_true",
+        help="post one test card to the approvals channel, wait for the operator's "
+        "reply and exit; injects nothing (ADR-0044 rehearsal)",
+    )
     return p
+
+
+class _SysClock:
+    async def sleep(self, seconds: float) -> None:
+        await asyncio.sleep(seconds)
+
+
+async def test_approvals(approvals, clock, wait_seconds: int, out: IO[str]) -> int:
+    """Post a test card and wait for a label; 0 if the operator answered in time."""
+    from .approvals import NoApprovals, collect_labels
+
+    if isinstance(approvals, NoApprovals):
+        out.write(json.dumps({"event": "approvals_test", "result": "not configured"}) + "\n")
+        return 2
+    ts = await approvals.post(
+        ":test_tube: *Approvals rehearsal.* Nothing was injected. "
+        "Reply in this thread with *right*, *partly* or *wrong* to show labels reach the runner."
+    )
+    if not ts:
+        out.write(json.dumps({"event": "approvals_test", "result": "post failed"}) + "\n")
+        return 1
+    got = await collect_labels(approvals, {0: ts}, clock, wait_seconds, poll_seconds=15)
+    label = got.labels.get(0)
+    result = {
+        "event": "approvals_test",
+        "result": "labelled" if label else "timed out: safe default",
+        "label": label,
+        "ignored": [i["why"] for i in got.ignored],
+    }
+    out.write(json.dumps(result, sort_keys=True) + "\n")
+    if label:
+        await approvals.post(f":white_check_mark: Rehearsal received *{label}*. Approvals work.")
+    return 0 if label else 1
 
 
 def dry_run_ports(cfg: RunnerConfig):
@@ -147,6 +186,15 @@ def main(argv: list[str] | None = None, out: IO[str] | None = None) -> int:
     except (ValueError, FileNotFoundError, TypeError) as exc:
         print(f"config error: {exc}", file=sys.stderr)
         return 2
+    if args.test_approvals:
+        if args.live:
+            from . import adapters
+
+            approvals, clock = adapters.SlackApprovals.from_env(), _SysClock()
+        else:
+            fake = make_fake_ports()
+            approvals, clock = fake.approvals, fake.clock
+        return asyncio.run(test_approvals(approvals, clock, cfg.label_wait_seconds, out))
     if args.live:
         ports = live_ports()
         if missing := stubbed(ports):

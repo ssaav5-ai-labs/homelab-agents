@@ -107,3 +107,33 @@ def test_close_cycle_posts_digest_and_logs_labels(tmp_path):
     events = [json.loads(line) for line in (tmp_path / "run.jsonl").read_text().splitlines()]
     assert {"event": "label", "slot": 1, "label": "partly"} in events
     assert "U-OPERATOR" not in out.getvalue()  # stdout never carries user IDs
+
+
+def test_rehearsal_reports_the_label():
+    from sre_crews.chaos_runner.__main__ import test_approvals
+
+    ap, out = FakeApprovals(operator="U1"), io.StringIO()
+    ap.reply("ts-1", "U1", "Right")
+    assert run(test_approvals(ap, FakeClock(), 60, out)) == 0
+    assert json.loads(out.getvalue())["label"] == "right"
+    assert "received *right*" in ap.posted[-1]
+
+
+def test_rehearsal_times_out_and_without_channel_says_so():
+    from sre_crews.chaos_runner.__main__ import test_approvals
+
+    out = io.StringIO()
+    assert run(test_approvals(FakeApprovals(), FakeClock(), 60, out)) == 1
+    assert "timed out" in out.getvalue()
+    assert run(test_approvals(NoApprovals(), FakeClock(), 60, io.StringIO())) == 2
+
+
+def test_cli_dry_run_rehearsal_injects_nothing(tmp_path):
+    from sre_crews.chaos_runner import __main__ as cli
+
+    cfg = tmp_path / "c.yaml"
+    cfg.write_text(f"output_dir: {tmp_path}\n")
+    out = io.StringIO()
+    assert cli.main(["--config", str(cfg), "--test-approvals"], out=out) == 1
+    assert "approvals_test" in out.getvalue()
+    assert not list(tmp_path.glob("*/run.jsonl"))
