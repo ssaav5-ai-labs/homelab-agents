@@ -1,9 +1,9 @@
 name: blinding
 # Fail skill PRs that would leak the game-day answer key (ADR-0044).
+# Runs on every PR (not only skill changes) so it can be a required check;
+# with no added lines under hermes-skills/ it passes in seconds.
 on:
   pull_request:
-    paths:
-      - "hermes-skills/**"
 permissions:
   contents: read
 jobs:
