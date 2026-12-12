@@ -10,5 +10,6 @@
 /egress-proxy/                               @ssaav5
 /.github/                                    @ssaav5
 /scripts/check-boundary.py                   @ssaav5
+/scripts/check-blinding.py                   @ssaav5
 /scripts/check-skills.sh                     @ssaav5
 /scripts/check-chaos-catalog.py              @ssaav5

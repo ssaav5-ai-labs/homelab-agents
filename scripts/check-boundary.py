@@ -36,6 +36,7 @@ BOUNDARY_GLOBS = [
     "egress-proxy/*",
     ".github/*",
     "scripts/check-boundary.py",
+    "scripts/check-blinding.py",
     "scripts/check-skills.sh",
     "scripts/check-chaos-catalog.py",
 ]
