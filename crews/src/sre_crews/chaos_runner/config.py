@@ -104,6 +104,10 @@ class RunnerConfig:
     # Records not saved (records repo unreachable or the App not configured):
     # keep the pod this long so a human can `kubectl cp` them out. 0: don't wait.
     records_hold_seconds: int = 1800
+    # When the judges disagree, wait up to this long at the end of the cycle for
+    # the operator's label in Slack before saving records. No answer: the lower
+    # verdict stands (ADR-0044). 0: don't wait.
+    label_wait_seconds: int = 900
     run_id: str = field(default_factory=_generate_run_id)
 
     def __post_init__(self) -> None:
