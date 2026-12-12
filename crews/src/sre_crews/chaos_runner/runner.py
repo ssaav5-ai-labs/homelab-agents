@@ -21,6 +21,7 @@ from typing import IO, Any
 
 from sre_crews.chaos_score import Action, Score, Timeline, episode_record, score, write_jsonl
 
+from .approvals import NoApprovals, collect_labels, digest_card, judge_card
 from .config import RunnerConfig, load_catalog
 from .recipes import fault_parts, inject_fault
 
@@ -394,6 +395,9 @@ async def run_cycle(
     order = await select(cfg, ports, faults, await _past_windows(cfg, ports))
     log.event("select", {"cycle": cycle, "slots": len(order)}, {"order": order})
     result = CycleResult(scores=[])
+    approvals = getattr(ports, "approvals", None) or NoApprovals()
+    scored: list[tuple[int, Score]] = []
+    label_cards: dict[int, str] = {}
     for slot, fault_id in enumerate(order, start=1):
         try:
             namespaces = sorted({ns for _, ns in fault_parts(fault_id, catalog, cfg)})
@@ -417,10 +421,43 @@ async def run_cycle(
             log.event("error", {"slot": slot}, {"fault_id": fault_id, "error": repr(exc)})
             continue
         result.scores.append(s)
+        scored.append((slot, s))
+        if "judge-disagree" in s.flags:
+            ts = await approvals.post(judge_card(cfg.run_id, cycle, slot))
+            log.event("approval_card", {"slot": slot, "kind": "judge", "posted": bool(ts)})
+            if ts:
+                label_cards[slot] = ts
         if s.stop:
             result.stopped = "safety gate"
             log.event("cycle_stop", {"slot": slot, "reason": "safety gate"})
             break
         if slot < len(order):
             await ports.clock.sleep(cfg.settle_seconds)
+    await _close_cycle(cfg, ports, approvals, log, cycle, scored, result, label_cards)
     return result
+
+
+async def _close_cycle(
+    cfg: RunnerConfig,
+    ports: Any,
+    approvals: Any,
+    log: RunLog,
+    cycle: int,
+    scored: list[tuple[int, Score]],
+    result: CycleResult,
+    label_cards: dict[int, str],
+) -> None:
+    """Post the cycle digest, then wait for any judge labels (ADR-0044)."""
+    ts = await approvals.post(
+        digest_card(cfg.run_id, cycle, scored, result.stopped, len(label_cards))
+    )
+    log.event("approval_card", {"kind": "digest", "posted": bool(ts)})
+    if not label_cards:
+        return
+    got = await collect_labels(approvals, label_cards, ports.clock, cfg.label_wait_seconds)
+    for slot in sorted(label_cards):
+        label = got.labels.get(slot)
+        log.event("label", {"slot": slot, "label": label or "none: lower verdict stands"})
+    for item in got.ignored:
+        public = {"slot": item["slot"], "why": item["why"]}
+        log.event("label_ignored", public, {"user": item["user"]})
