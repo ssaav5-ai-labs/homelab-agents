@@ -369,6 +369,7 @@ class FakePorts:
     windows: Any = None  # None: windows come from run logs in output_dir
     records: Any = None
     approvals: Any = None
+    harness: Any = None
 
 
 def make_fake_ports(ranking: list[str] | None = None) -> FakePorts:
@@ -398,6 +399,7 @@ def make_fake_ports(ranking: list[str] | None = None) -> FakePorts:
         slo_status=slo,
         records=FakeRecords(),
         approvals=FakeApprovals(),
+        harness=FakeHarness(),
     )
 
 
@@ -406,6 +408,7 @@ class FakeRecords:
 
     def __init__(self, fail: Exception | None = None) -> None:
         self.saved: dict[str, dict[str, bytes]] = {}
+        self.files: dict[str, bytes] = {}
         self._fail = fail
 
     async def save(self, run_id: str, files: dict[str, bytes]) -> str:
@@ -413,6 +416,16 @@ class FakeRecords:
             raise self._fail
         self.saved[run_id] = dict(files)
         return f"fake://records/{run_id}"
+
+    async def read(self, path: str) -> bytes | None:
+        if self._fail:
+            raise self._fail
+        return self.files.get(path)
+
+    async def put(self, path: str, content: bytes) -> None:
+        if self._fail:
+            raise self._fail
+        self.files[path] = content
 
 
 # ---------------------------------------------------------------------------
@@ -491,3 +504,24 @@ class FakeApprovals:
 
     async def replies(self, ts: str) -> list[tuple[str, str]]:
         return list(self._replies.get(ts, []))
+
+
+FAKE_HERMES_CONFIG = "memory:\n  memory_enabled: false\n  user_profile_enabled: false\n"
+
+
+class FakeHarness:
+    """homelab-gitops files and the skills repo head, as a game day would see them."""
+
+    def __init__(self) -> None:
+        self.files: dict[str, str] = {
+            "platform/monitoring/rules.yaml": "groups: []\n",
+            "platform/sre-crews/lab-remediate-deployment.yaml": "kind: Deployment\n",
+            "platform/hermes/managed/config.yaml": FAKE_HERMES_CONFIG,
+        }
+        self.skills_commit = "abc1234"
+
+    async def file(self, repo: str, path: str) -> str:  # noqa: ARG002
+        return self.files[path]
+
+    async def head(self, repo: str) -> str:  # noqa: ARG002
+        return self.skills_commit

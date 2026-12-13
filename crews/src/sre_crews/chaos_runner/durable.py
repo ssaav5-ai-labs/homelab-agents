@@ -215,16 +215,43 @@ class GitHubRecords:
             raise RecordsUnavailable(f"{method} {path}: {type(exc).__name__}") from None
         return json.loads(raw) if raw else {}
 
-    async def save(self, run_id: str, files: dict[str, bytes]) -> str:
+    def _token(self) -> str:
         if missing := self._missing():
             raise RecordsUnavailable("GitHub App not configured: " + ", ".join(missing))
-        if not _RUN_ID.match(run_id):
-            raise RecordsUnavailable("bad run id")
         token = self._call(
             "POST", f"/app/installations/{self._installation_id}/access_tokens", self._app_jwt()
         ).get("token")
         if not token:
             raise RecordsUnavailable("no installation token")
+        return token
+
+    async def read(self, path: str) -> bytes | None:
+        """A file from the records repo, or None if it doesn't exist."""
+        try:
+            got = self._call("GET", f"/repos/{self._repo}/contents/{path}", self._token())
+        except RecordsUnavailable as exc:
+            if str(exc).endswith("HTTP 404"):
+                return None
+            raise
+        return base64.b64decode(got.get("content", ""))
+
+    async def put(self, path: str, content: bytes) -> None:
+        """Create a file in the records repo (never overwrites: no sha is sent)."""
+        self._call(
+            "PUT",
+            f"/repos/{self._repo}/contents/{path}",
+            self._token(),
+            {
+                "message": f"chaos records: {path}",
+                "content": base64.b64encode(content).decode(),
+                "branch": "main",
+            },
+        )
+
+    async def save(self, run_id: str, files: dict[str, bytes]) -> str:
+        if not _RUN_ID.match(run_id):
+            raise RecordsUnavailable("bad run id")
+        token = self._token()
         for name, content in sorted(files.items()):
             path = f"{RECORDS_DIR}/{run_id}/{name}"
             self._call(

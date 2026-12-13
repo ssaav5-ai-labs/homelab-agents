@@ -1059,3 +1059,30 @@ class SlackApprovals:
         msgs = (out or {}).get("messages") or []
         # The first message is the card itself.
         return [(m.get("user", ""), m.get("text", "")) for m in msgs if m.get("ts") != ts]
+
+
+# ---------------------------------------------------------------------------
+# GitHubPublic: read the public repos the harness freeze checks (freeze.py)
+# ---------------------------------------------------------------------------
+
+
+class GitHubPublic:
+    """Unauthenticated reads of public repos: file contents and the main commit."""
+
+    API = "https://api.github.com"
+
+    def _get(self, path: str, accept: str) -> bytes:
+        req = Request(f"{self.API}{path}", method="GET")
+        req.add_header("Accept", accept)
+        req.add_header("X-GitHub-Api-Version", "2022-11-28")
+        with urlopen(req, timeout=20) as resp:  # noqa: S310
+            return resp.read()
+
+    async def file(self, repo: str, path: str) -> str:
+        raw = self._get(f"/repos/{repo}/contents/{path}?ref=main", "application/vnd.github.raw")
+        return raw.decode()
+
+    async def head(self, repo: str) -> str:
+        return json.loads(self._get(f"/repos/{repo}/commits/main", "application/vnd.github+json"))[
+            "sha"
+        ][:12]
