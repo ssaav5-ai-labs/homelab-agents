@@ -427,6 +427,10 @@ class FakeRecords:
             raise self._fail
         self.files[path] = content
 
+    async def listdir(self, path: str) -> list[str]:
+        prefix = path.rstrip("/") + "/"
+        return sorted({k[len(prefix) :].split("/")[0] for k in self.files if k.startswith(prefix)})
+
 
 # ---------------------------------------------------------------------------
 # Standard podinfo deployment template for tests
