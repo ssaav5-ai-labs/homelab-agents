@@ -1049,8 +1049,11 @@ class SlackApprovals:
             return None
         return out
 
-    async def post(self, text: str) -> str | None:
-        out = self._call("chat.postMessage", {"channel": self._channel, "text": text})
+    async def post(self, text: str, thread: str | None = None) -> str | None:
+        body = {"channel": self._channel, "text": text}
+        if thread:
+            body["thread_ts"] = thread
+        out = self._call("chat.postMessage", body)
         return out.get("ts") if out else None
 
     async def replies(self, ts: str) -> list[tuple[str, str]]:

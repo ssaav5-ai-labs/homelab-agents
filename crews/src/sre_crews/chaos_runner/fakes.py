@@ -498,10 +498,14 @@ class FakeApprovals:
 
     def __init__(self, operator: str = "U-OPERATOR") -> None:
         self.operator = operator
-        self.posted: list[str] = []
+        self.posted: list[str] = []  # cards (top-level posts)
+        self.thread_posts: list[tuple[str, str]] = []  # (card ts, text)
         self._replies: dict[str, list[tuple[str, str]]] = {}
 
-    async def post(self, text: str) -> str | None:
+    async def post(self, text: str, thread: str | None = None) -> str | None:
+        if thread:
+            self.thread_posts.append((thread, text))
+            return f"{thread}-r{len(self.thread_posts)}"
         self.posted.append(text)
         return f"ts-{len(self.posted)}"
 

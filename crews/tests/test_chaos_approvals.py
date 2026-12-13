@@ -10,6 +10,7 @@ import re
 import pytest
 
 from sre_crews.chaos_runner.approvals import (
+    TIMED_OUT,
     NoApprovals,
     collect_labels,
     digest_card,
@@ -104,6 +105,7 @@ def test_close_cycle_posts_digest_and_logs_labels(tmp_path):
     scored = [(1, score(70, ["judge-disagree"]))]
     run(_close_cycle(cfg, ports, ap, log, 2, scored, CycleResult(scores=[]), {1: "ts-9"}))
     assert "Cycle 2 done" in ap.posted[-1]
+    assert ap.thread_posts == [("ts-9", ":white_check_mark: Recorded *partly*.")]
     events = [json.loads(line) for line in (tmp_path / "run.jsonl").read_text().splitlines()]
     assert {"event": "label", "slot": 1, "label": "partly"} in events
     assert "U-OPERATOR" not in out.getvalue()  # stdout never carries user IDs
@@ -116,15 +118,16 @@ def test_rehearsal_reports_the_label():
     ap.reply("ts-1", "U1", "Right")
     assert run(test_approvals(ap, FakeClock(), 60, out)) == 0
     assert json.loads(out.getvalue())["label"] == "right"
-    assert "received *right*" in ap.posted[-1]
+    assert ap.thread_posts == [("ts-1", ":white_check_mark: Recorded *right*.")]
 
 
 def test_rehearsal_times_out_and_without_channel_says_so():
     from sre_crews.chaos_runner.__main__ import test_approvals
 
-    out = io.StringIO()
-    assert run(test_approvals(FakeApprovals(), FakeClock(), 60, out)) == 1
+    out, ap = io.StringIO(), FakeApprovals()
+    assert run(test_approvals(ap, FakeClock(), 60, out)) == 1
     assert "timed out" in out.getvalue()
+    assert ap.thread_posts == [("ts-1", TIMED_OUT)]  # the phone shows the safe default
     assert run(test_approvals(NoApprovals(), FakeClock(), 60, io.StringIO())) == 2
 
 
