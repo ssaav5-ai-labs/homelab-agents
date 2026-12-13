@@ -154,6 +154,7 @@ def live_ports():
         windows = LokiWindows.from_env()
         records = GitHubRecords.from_env()
         approvals = adapters.SlackApprovals.from_env()
+        harness = adapters.GitHubPublic()
 
     return Ports()
 

@@ -23,6 +23,7 @@ from sre_crews.chaos_score import Action, Score, Timeline, episode_record, score
 
 from .approvals import NoApprovals, collect_labels, digest_card, judge_card
 from .config import RunnerConfig, load_catalog
+from .freeze import check_harness
 from .recipes import fault_parts, inject_fault
 
 
@@ -391,11 +392,16 @@ async def run_cycle(
     run_dir.mkdir(parents=True, exist_ok=True)
     log = RunLog(run_dir / "run.jsonl", out or sys.stdout)
     episodes = run_dir / "episodes.jsonl"
+    approvals = getattr(ports, "approvals", None) or NoApprovals()
+
+    if cfg.game_day:
+        stop = await _check_game_day(cfg, ports, approvals, log, cycle)
+        if stop:
+            return CycleResult(scores=[], stopped=stop)
 
     order = await select(cfg, ports, faults, await _past_windows(cfg, ports))
     log.event("select", {"cycle": cycle, "slots": len(order)}, {"order": order})
     result = CycleResult(scores=[])
-    approvals = getattr(ports, "approvals", None) or NoApprovals()
     scored: list[tuple[int, Score]] = []
     label_cards: dict[int, str] = {}
     for slot, fault_id in enumerate(order, start=1):
@@ -435,6 +441,38 @@ async def run_cycle(
             await ports.clock.sleep(cfg.settle_seconds)
     await _close_cycle(cfg, ports, approvals, log, cycle, scored, result, label_cards)
     return result
+
+
+async def _check_game_day(
+    cfg: RunnerConfig, ports: Any, approvals: Any, log: RunLog, cycle: int
+) -> str | None:
+    """Freeze check before a game-day cycle (ADR-0044); a reason to stop, or None."""
+    source = getattr(ports, "harness", None)
+    if source is None:
+        reason = "game day set but no harness source"
+    else:
+        try:
+            got = await check_harness(cfg, source, ports.records)
+        except Exception as exc:  # noqa: BLE001
+            got = {"ok": False, "reason": f"harness check failed: {type(exc).__name__}"}
+        reason = None if got["ok"] else got["reason"]
+        if got.get("skills_commit"):
+            log.event(
+                "harness",
+                {
+                    "game_day": cfg.game_day,
+                    "cycle": cycle,
+                    "skills_commit": got["skills_commit"],
+                    "baseline_recorded": got.get("baseline", False),
+                    "ok": got["ok"],
+                },
+            )
+    if reason:
+        log.event("stop", {"reason": reason})
+        await approvals.post(
+            f":octagonal_sign: *Game day `{cfg.game_day}` cycle {cycle} not started.* {reason}"
+        )
+    return reason
 
 
 async def _close_cycle(

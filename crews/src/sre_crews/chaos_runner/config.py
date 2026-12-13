@@ -108,6 +108,9 @@ class RunnerConfig:
     # the operator's label in Slack before saving records. No answer: the lower
     # verdict stands (ADR-0044). 0: don't wait.
     label_wait_seconds: int = 900
+    # Set for a game day (ADR-0044): every cycle checks the harness against the
+    # game day's baseline and needs Hermes's memory off; see freeze.py.
+    game_day: str | None = None
     run_id: str = field(default_factory=_generate_run_id)
 
     def __post_init__(self) -> None:
