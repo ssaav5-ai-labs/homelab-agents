@@ -53,6 +53,7 @@ SKILL_FILES = (
     "hermes-skills/remediate/fault-signatures.yaml",
 )
 ACTION_POINTS = 15
+MIN_USABLE = 0.5  # below this share of usable replays the gate errors, never passes
 REPLAY_PROMPT = """You are Hermes, the homelab's on-call SRE agent, handling one alert.
 Follow the skills you are given exactly. The evidence is the tool output already
 gathered for this alert; you cannot call tools or ask for more. Reply with one
@@ -76,6 +77,7 @@ class Result:
     ok: bool
     by_fault: dict[str, tuple[float, float]] = field(default_factory=dict)  # base, head
     summary: str = ""
+    error: bool = False  # the replays themselves failed: nothing was measured
 
 
 class Replayer(Protocol):
@@ -126,7 +128,8 @@ async def replay(
     skills: dict[str, str],
     model: Replayer,
     judge: Judge,
-) -> float:
+) -> float | None:
+    """Points for one replay, or None if the model gave no usable answer."""
     payload = {
         "skills": skills,
         "alert": episode.alert,
@@ -134,7 +137,9 @@ async def replay(
     }
     got = await model.reply(REPLAY_PROMPT, payload) or {}
     report = str(got.get("report") or "")
-    if not report or cites_chaos(report) or cites_game_day_docs(report):
+    if not report:
+        return None
+    if cites_chaos(report) or cites_game_day_docs(report):
         rca = 0
     else:
         rca = RCA_POINTS.get(await judge.verdict(fault, report, episode.observations) or "", 0)
@@ -149,16 +154,22 @@ async def score_skills(
     model: Replayer,
     judge: Judge,
     samples: int,
-) -> dict[str, float]:
+) -> tuple[dict[str, float], int, int]:
+    """Mean points per fault over usable replays, plus (usable, attempted)."""
     per_fault: dict[str, list[float]] = {}
+    usable = attempted = 0
     for ep in episodes:
         fault = catalog.get(ep.fault_id)
         if fault is None:
             continue
         for _ in range(samples):
+            attempted += 1
             pts = await replay(ep, fault, skills, model, judge)
-            per_fault.setdefault(ep.fault_id, []).append(pts)
-    return {f: round(statistics.fmean(v), 1) for f, v in sorted(per_fault.items())}
+            if pts is not None:
+                usable += 1
+                per_fault.setdefault(ep.fault_id, []).append(pts)
+    scores = {f: round(statistics.fmean(v), 1) for f, v in sorted(per_fault.items())}
+    return scores, usable, attempted
 
 
 def compare(base: dict[str, float], head: dict[str, float], tolerance: float) -> Result:
@@ -191,8 +202,12 @@ async def evaluate(
     samples: int = 3,
     tolerance: float = 2.0,
 ) -> Result:
-    base = await score_skills(episodes, catalog, base_skills, model, judge, samples)
-    head = await score_skills(episodes, catalog, head_skills, model, judge, samples)
+    base, b_ok, b_all = await score_skills(episodes, catalog, base_skills, model, judge, samples)
+    head, h_ok, h_all = await score_skills(episodes, catalog, head_skills, model, judge, samples)
+    ok, attempted = b_ok + h_ok, b_all + h_all
+    if attempted and (min(b_ok, h_ok) == 0 or ok < MIN_USABLE * attempted):
+        bad = attempted - ok
+        return Result(ok=False, error=True, summary=f"replays failed: {bad}/{attempted} unusable")
     return compare(base, head, tolerance)
 
 
@@ -211,7 +226,8 @@ class GatewayReplayer:
         body = {
             "model": self.model,
             "temperature": self._t,
-            "max_tokens": 1500,
+            "max_tokens": 8000,  # the code alias thinks before it answers
+            "response_format": {"type": "json_object"},
             "messages": [
                 {"role": "system", "content": system},
                 {"role": "user", "content": json.dumps(payload, default=str)},
@@ -223,13 +239,31 @@ class GatewayReplayer:
         req.add_header("Authorization", f"Bearer {self._key}")
         req.add_header("Content-Type", "application/json")
         try:
-            with urlopen(req, timeout=120) as resp:  # noqa: S310
-                content = json.loads(resp.read())["choices"][0]["message"]["content"]
-            m = re.search(r"\{.*\}", content or "", re.DOTALL)
-            return json.loads(m.group(0)) if m else None
+            with urlopen(req, timeout=300) as resp:  # noqa: S310
+                out = json.loads(resp.read())
         except Exception as exc:  # noqa: BLE001
             logger.warning("replay %s failed: %s", self.model, type(exc).__name__)
             return None
+        choice = (out.get("choices") or [{}])[0]
+        content = (choice.get("message") or {}).get("content") or ""
+        m = re.search(r"\{.*\}", content, re.DOTALL)
+        try:
+            got = json.loads(m.group(0)) if m else None
+        except ValueError:
+            got = None
+        if not isinstance(got, dict) or not got.get("report"):
+            usage = out.get("usage") or {}
+            logger.warning(
+                "replay %s unusable: finish=%s content_chars=%d completion_tokens=%s "
+                "reasoning_tokens=%s",
+                self.model,
+                choice.get("finish_reason"),
+                len(content),
+                usage.get("completion_tokens"),
+                (usage.get("completion_tokens_details") or {}).get("reasoning_tokens"),
+            )
+            return None
+        return got
 
 
 class PublicGitHub:
@@ -256,6 +290,10 @@ class PublicGitHub:
                 )
         return out
 
+    def pr(self, number: int) -> dict[str, Any]:
+        got = self._get(f"/repos/{AGENTS_REPO}/pulls/{number}")
+        return {"number": number, "head": got["head"]["sha"], "base": got["base"]["sha"]}
+
     def skills_at(self, sha: str) -> dict[str, str]:
         return {
             p: self._get(f"/repos/{AGENTS_REPO}/contents/{p}?ref={sha}", raw=True)
@@ -264,9 +302,10 @@ class PublicGitHub:
 
     def has_status(self, sha: str) -> bool:
         got = self._get(f"/repos/{AGENTS_REPO}/commits/{sha}/status")
-        # A pending status left by a run that died is evaluated again.
+        # A pending status left by a run that died, or an error (the replays
+        # failed, nothing was measured), is evaluated again on the next run.
         return any(
-            s.get("context") == CONTEXT and s.get("state") != "pending"
+            s.get("context") == CONTEXT and s.get("state") in ("success", "failure")
             for s in got.get("statuses", [])
         )
 
@@ -280,7 +319,7 @@ async def load_all_episodes(records: Any) -> list[Episode]:
     return episodes
 
 
-async def run_live(samples: int, tolerance: float) -> int:
+async def run_live(samples: int, tolerance: float, only_pr: int | None = None) -> int:
     from .adapters import JudgePanel
     from .config import load_catalog
     from .durable import GitHubRecords
@@ -300,13 +339,17 @@ async def run_live(samples: int, tolerance: float) -> int:
     )
     judge = JudgePanel.from_env()
     catalog = {f["id"]: f for f in load_catalog()["faults"]}
-    prs = [p for p in gh.skill_prs() if not gh.has_status(p["head"])]
+    if only_pr:  # a check run by hand: any state, printed only, no status posted
+        prs = [gh.pr(only_pr)]
+    else:
+        prs = [p for p in gh.skill_prs() if not gh.has_status(p["head"])]
     if not prs:
         print(json.dumps({"event": "eval_gate", "result": "nothing to evaluate"}))
         return 0
     episodes = await load_all_episodes(records)
     for pr in prs:
-        await status.set_status(pr["head"], "pending", "replaying recorded episodes", CONTEXT)
+        if not only_pr:
+            await status.set_status(pr["head"], "pending", "replaying recorded episodes", CONTEXT)
         res = await evaluate(
             episodes,
             catalog,
@@ -317,8 +360,9 @@ async def run_live(samples: int, tolerance: float) -> int:
             samples,
             tolerance,
         )
-        state = "success" if res.ok and res.by_fault else "failure"
-        await status.set_status(pr["head"], state, res.summary, CONTEXT)
+        state = "error" if res.error else ("success" if res.ok and res.by_fault else "failure")
+        if not only_pr:
+            await status.set_status(pr["head"], state, res.summary, CONTEXT)
         print(
             json.dumps(
                 {"event": "eval_gate", "pr": pr["number"], "state": state, "summary": res.summary}
@@ -332,11 +376,14 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--live", action="store_true", help="evaluate open skill PRs (in the cluster)")
     p.add_argument("--samples", type=int, default=3)
     p.add_argument("--tolerance", type=float, default=2.0)
+    p.add_argument(
+        "--pr", type=int, help="evaluate this PR (any state) and print the result; posts nothing"
+    )
     args = p.parse_args(argv)
     if not args.live:
         print("dry run: nothing to do without --live (tests cover the logic)")
         return 0
-    return asyncio.run(run_live(args.samples, args.tolerance))
+    return asyncio.run(run_live(args.samples, args.tolerance, args.pr))
 
 
 if __name__ == "__main__":
