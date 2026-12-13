@@ -55,7 +55,7 @@ class _SysClock:
 
 async def test_approvals(approvals, clock, wait_seconds: int, out: IO[str]) -> int:
     """Post a test card and wait for a label; 0 if the operator answered in time."""
-    from .approvals import NoApprovals, collect_labels
+    from .approvals import NoApprovals, acknowledge, collect_labels
 
     if isinstance(approvals, NoApprovals):
         out.write(json.dumps({"event": "approvals_test", "result": "not configured"}) + "\n")
@@ -76,8 +76,7 @@ async def test_approvals(approvals, clock, wait_seconds: int, out: IO[str]) -> i
         "ignored": [i["why"] for i in got.ignored],
     }
     out.write(json.dumps(result, sort_keys=True) + "\n")
-    if label:
-        await approvals.post(f":white_check_mark: Rehearsal received *{label}*. Approvals work.")
+    await acknowledge(approvals, {0: ts}, got)
     return 0 if label else 1
 
 

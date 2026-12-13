@@ -21,7 +21,7 @@ from typing import IO, Any
 
 from sre_crews.chaos_score import Action, Score, Timeline, episode_record, score, write_jsonl
 
-from .approvals import NoApprovals, collect_labels, digest_card, judge_card
+from .approvals import NoApprovals, acknowledge, collect_labels, digest_card, judge_card
 from .config import RunnerConfig, load_catalog
 from .freeze import check_harness
 from .recipes import fault_parts, inject_fault
@@ -500,6 +500,7 @@ async def _close_cycle(
     if not label_cards:
         return
     got = await collect_labels(approvals, label_cards, ports.clock, cfg.label_wait_seconds)
+    await acknowledge(approvals, label_cards, got)
     for slot in sorted(label_cards):
         label = got.labels.get(slot)
         log.event("label", {"slot": slot, "label": label or "none: lower verdict stands"})

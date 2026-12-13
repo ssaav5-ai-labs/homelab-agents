@@ -30,8 +30,8 @@ LABELS = ("right", "partly", "wrong")
 class Approvals(Protocol):
     operator: str
 
-    async def post(self, text: str) -> str | None:
-        """Post a card; return its message ts, or None if it wasn't posted."""
+    async def post(self, text: str, thread: str | None = None) -> str | None:
+        """Post a card (or a reply in ``thread``); return its ts, or None if not posted."""
         ...
 
     async def replies(self, ts: str) -> list[tuple[str, str]]:
@@ -44,7 +44,7 @@ class NoApprovals:
 
     operator = ""
 
-    async def post(self, text: str) -> str | None:  # noqa: ARG002
+    async def post(self, text: str, thread: str | None = None) -> str | None:  # noqa: ARG002
         return None
 
     async def replies(self, ts: str) -> list[tuple[str, str]]:  # noqa: ARG002
@@ -124,3 +124,14 @@ async def collect_labels(
         step = min(poll_seconds, wait_seconds - waited)
         await clock.sleep(step)
         waited += step
+
+
+TIMED_OUT = ":hourglass_flowing_sand: No reply in time: the safe default stands."
+
+
+async def acknowledge(approvals: Approvals, cards: dict[int, str], got: LabelResult) -> None:
+    """Answer each card in its thread, so the outcome shows on the phone too."""
+    for slot, ts in cards.items():
+        label = got.labels.get(slot)
+        text = f":white_check_mark: Recorded *{label}*." if label else TIMED_OUT
+        await approvals.post(text, thread=ts)

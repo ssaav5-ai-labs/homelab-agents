@@ -14,6 +14,7 @@ RUN uv sync --frozen --no-dev
 
 ENV PATH="/app/.venv/bin:$PATH" \
     PYTHONDONTWRITEBYTECODE=1 \
+    PYTHONUNBUFFERED=1 \
     CREWAI_DISABLE_TELEMETRY=true \
     CREWAI_TRACING_ENABLED=false \
     ANONYMIZED_TELEMETRY=False \

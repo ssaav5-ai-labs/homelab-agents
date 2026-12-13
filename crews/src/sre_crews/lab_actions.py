@@ -110,9 +110,7 @@ async def _wait_for_replacement(
 ) -> None:
     deadline = time.monotonic() + timeout
     while time.monotonic() < deadline:
-        pods = core.list_namespaced_pod(
-            namespace=namespace, label_selector=label_selector
-        ).items
+        pods = core.list_namespaced_pod(namespace=namespace, label_selector=label_selector).items
         for pod in pods:
             if pod.metadata.name != deleted_name and _pod_is_ready(pod):
                 return
@@ -128,9 +126,7 @@ async def _do_restart(namespace: str, deployment: str) -> str:
     dep = apps.read_namespaced_deployment(name=deployment, namespace=namespace)
     selector = (dep.spec.selector.match_labels) or {}
     label_selector = ",".join(f"{k}={v}" for k, v in sorted(selector.items()))
-    pods = core.list_namespaced_pod(
-        namespace=namespace, label_selector=label_selector
-    ).items
+    pods = core.list_namespaced_pod(namespace=namespace, label_selector=label_selector).items
 
     restarted = 0
     for pod in pods:
@@ -153,9 +149,7 @@ async def restart_workload(namespace: str, deployment: str, reason: str) -> str:
         deployment,
         reason,
     )
-    refused = validate_restart(
-        namespace, deployment, allowed_namespaces(), denied_workloads()
-    )
+    refused = validate_restart(namespace, deployment, allowed_namespaces(), denied_workloads())
     if refused:
         logger.info("restart refused namespace=%s deployment=%s", namespace, deployment)
         return refused
