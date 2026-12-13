@@ -107,3 +107,33 @@ def test_episodes_load_from_the_records_repo():
     rec.files["runs/r2/episodes.jsonl"] = episode_line(obs=False).encode()
     got = run(load_all_episodes(rec))
     assert [(e.run_id, e.fault_id) for e in got] == [("r1", "F8")]
+
+
+class SilentModel:
+    """A replay model whose answers are all unusable (e.g. it ran out of tokens)."""
+
+    async def reply(self, system, payload):
+        return None
+
+
+class FlakyModel(SkillAwareModel):
+    def __init__(self, every=3):
+        super().__init__()
+        self.calls, self.every = 0, every
+
+    async def reply(self, system, payload):
+        self.calls += 1
+        return None if self.calls % self.every == 0 else await super().reply(system, payload)
+
+
+def test_failed_replays_error_instead_of_passing():
+    """The first live run scored 0→0 everywhere and passed: nothing was measured."""
+    s = skills("x")
+    res = run(evaluate(EPISODES, CATALOG, s, s, SilentModel(), KeywordJudge()))
+    assert not res.ok and res.error and res.summary == "replays failed: 6/6 unusable"
+
+
+def test_a_few_failed_replays_still_measure():
+    new = skills("check pods; call /readyz on the unready pod")
+    res = run(evaluate(EPISODES, CATALOG, new, new, FlakyModel(), KeywordJudge()))
+    assert res.ok and not res.error and res.by_fault["F8"] == (40.0, 40.0)
