@@ -235,6 +235,25 @@ class GitHubRecords:
             raise
         return base64.b64decode(got.get("content", ""))
 
+    async def listdir(self, path: str) -> list[str]:
+        """Names in a records-repo directory; empty if it doesn't exist."""
+        try:
+            got = self._call("GET", f"/repos/{self._repo}/contents/{path}", self._token())
+        except RecordsUnavailable as exc:
+            if str(exc).endswith("HTTP 404"):
+                return []
+            raise
+        return sorted(e["name"] for e in got if isinstance(e, dict) and "name" in e)
+
+    async def set_status(self, sha: str, state: str, description: str, context: str) -> None:
+        """A commit status on this repo (the eval gate's App installation)."""
+        self._call(
+            "POST",
+            f"/repos/{self._repo}/statuses/{sha}",
+            self._token(),
+            {"state": state, "description": description[:140], "context": context},
+        )
+
     async def put(self, path: str, content: bytes) -> None:
         """Create a file in the records repo (never overwrites: no sha is sent)."""
         self._call(
