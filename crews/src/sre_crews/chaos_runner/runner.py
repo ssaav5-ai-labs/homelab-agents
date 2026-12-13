@@ -25,6 +25,7 @@ from .approvals import NoApprovals, collect_labels, digest_card, judge_card
 from .config import RunnerConfig, load_catalog
 from .freeze import check_harness
 from .recipes import fault_parts, inject_fault
+from .retro import run_retro
 
 
 class CycleStop(Exception):
@@ -440,6 +441,12 @@ async def run_cycle(
         if slot < len(order):
             await ports.clock.sleep(cfg.settle_seconds)
     await _close_cycle(cfg, ports, approvals, log, cycle, scored, result, label_cards)
+    model, repo = getattr(ports, "retro_model", None), getattr(ports, "skill_repo", None)
+    if cfg.retro and model is not None and repo is not None:
+        try:
+            await run_retro(cfg.run_id, episodes, catalog, model, repo, log)
+        except Exception as exc:  # noqa: BLE001  (a retro failure never fails the cycle)
+            log.event("retro", {"result": f"failed: {type(exc).__name__}"})
     return result
 
 

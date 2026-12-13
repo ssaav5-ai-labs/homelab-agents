@@ -120,6 +120,29 @@ _REQUIRED_ENV = [
 ]
 
 
+def _retro_model():
+    from .skill_eval import GatewayReplayer
+
+    model = os.environ.get("RETRO_MODEL", "reason")
+    return GatewayReplayer(
+        os.environ["LAB_GATEWAY_URL"], os.environ["CHAOS_GATEWAY_KEY"], model, temperature=0.3
+    )
+
+
+def _retro_repo():
+    """homelab-agents through the retro crew's PR-only App, or None if not configured."""
+    from sre_crews.skill_exporter import GitHubSkillRepo
+
+    from .durable import GitHubRecords
+
+    env = [
+        os.environ.get(f"RETRO_GITHUB_APP_{k}") for k in ("ID", "INSTALLATION_ID", "PRIVATE_KEY")
+    ]
+    if not all(env):
+        return None
+    return GitHubSkillRepo(GitHubRecords(*env, "ssaav5-ai-labs/homelab-agents"))
+
+
 def live_ports():
     missing = [name for name in _REQUIRED_ENV if not os.environ.get(name)]
     if missing:
@@ -155,6 +178,8 @@ def live_ports():
         records = GitHubRecords.from_env()
         approvals = adapters.SlackApprovals.from_env()
         harness = adapters.GitHubPublic()
+        retro_model = _retro_model()
+        skill_repo = _retro_repo()
 
     return Ports()
 

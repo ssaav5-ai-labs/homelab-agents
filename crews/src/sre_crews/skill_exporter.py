@@ -54,7 +54,14 @@ class SkillRepo(Protocol):
 
     def branch_exists(self, branch: str) -> bool: ...
 
-    def open_pr(self, branch: str, files: dict[str, str | None], title: str, body: str) -> str: ...
+    def open_pr(
+        self,
+        branch: str,
+        files: dict[str, str | None],
+        title: str,
+        body: str,
+        label: str = LABEL,
+    ) -> str: ...
 
 
 @dataclass
@@ -218,7 +225,14 @@ class GitHubSkillRepo:
         except RecordsUnavailable:
             return False
 
-    def open_pr(self, branch: str, files: dict[str, str | None], title: str, body: str) -> str:
+    def open_pr(
+        self,
+        branch: str,
+        files: dict[str, str | None],
+        title: str,
+        body: str,
+        label: str = LABEL,
+    ) -> str:
         import base64
 
         main = self._api("GET", "/git/ref/heads/main")["object"]["sha"]
@@ -242,7 +256,7 @@ class GitHubSkillRepo:
         pr = self._api(
             "POST", "/pulls", {"title": title, "head": branch, "base": "main", "body": body}
         )
-        self._api("POST", f"/issues/{pr['number']}/labels", {"labels": [LABEL]})
+        self._api("POST", f"/issues/{pr['number']}/labels", {"labels": [label]})
         return pr["html_url"]
 
 

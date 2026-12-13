@@ -370,6 +370,8 @@ class FakePorts:
     records: Any = None
     approvals: Any = None
     harness: Any = None
+    retro_model: Any = None
+    skill_repo: Any = None
 
 
 def make_fake_ports(ranking: list[str] | None = None) -> FakePorts:

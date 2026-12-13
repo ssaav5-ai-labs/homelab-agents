@@ -111,6 +111,9 @@ class RunnerConfig:
     # Set for a game day (ADR-0044): every cycle checks the harness against the
     # game day's baseline and needs Hermes's memory off; see freeze.py.
     game_day: str | None = None
+    # After each cycle, propose skill lessons from episodes Hermes fell short on,
+    # as PRs (retro.py, ADR-0044). Needs the retro model and GitHub App.
+    retro: bool = False
     run_id: str = field(default_factory=_generate_run_id)
 
     def __post_init__(self) -> None:
