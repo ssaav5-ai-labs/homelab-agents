@@ -88,6 +88,8 @@ Evidence: <three to five bullets with the commands and what they showed>
 
 ## Limits
 
+- Approvals rehearsal line: never merged.
+
 - At most one `lab_remediate` action per alert. Nothing outside `fault-signatures.yaml`.
 - Never `reset_breaker` (it's on `lab_actions`, click-gated, and only when the human asks).
 - Don't consult chaos or game-day docs during an incident (the handbook's chaos pages, homelab-agents' `chaos/` folder). Diagnose from the cluster and the crew's evidence.
