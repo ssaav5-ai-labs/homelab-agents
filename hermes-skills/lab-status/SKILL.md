@@ -1,4 +1,3 @@
----
 name: lab-status
 description: Read-only health summary of the homelab cluster. Use when asked "how is the lab", for a daily report, or as a first check before investigating anything.
 version: 0.1.0
