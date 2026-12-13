@@ -124,7 +124,11 @@ def _retro_model():
 
     model = os.environ.get("RETRO_MODEL", "reason")
     return GatewayReplayer(
-        os.environ["LAB_GATEWAY_URL"], os.environ["CHAOS_GATEWAY_KEY"], model, temperature=0.3
+        os.environ["LAB_GATEWAY_URL"],
+        os.environ["CHAOS_GATEWAY_KEY"],
+        model,
+        temperature=0.3,
+        require="old_string",  # a lesson is an edit; it has no report
     )
 
 

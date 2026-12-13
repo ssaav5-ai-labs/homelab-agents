@@ -216,11 +216,27 @@ async def evaluate(
 # ---------------------------------------------------------------------------
 
 
-class GatewayReplayer:
-    """The replay model, through the lab gateway (ADR-0008). Sampled, not greedy."""
+def usable(got: Any, require: str) -> bool:
+    return isinstance(got, dict) and bool(got.get(require))
 
-    def __init__(self, url: str, key: str, model: str, temperature: float = 0.7) -> None:
+
+class GatewayReplayer:
+    """A JSON-answering model through the lab gateway (ADR-0008). Sampled, not greedy.
+
+    ``require`` is the key a usable answer must have: ``report`` for eval replays,
+    ``old_string`` for the retro crew's lessons (which have no report).
+    """
+
+    def __init__(
+        self,
+        url: str,
+        key: str,
+        model: str,
+        temperature: float = 0.7,
+        require: str = "report",
+    ) -> None:
         self._url, self._key, self.model, self._t = url.rstrip("/"), key, model, temperature
+        self.require = require
 
     async def reply(self, system: str, payload: dict[str, Any]) -> dict[str, Any] | None:
         body = {
@@ -251,7 +267,7 @@ class GatewayReplayer:
             got = json.loads(m.group(0)) if m else None
         except ValueError:
             got = None
-        if not isinstance(got, dict) or not got.get("report"):
+        if not usable(got, self.require):
             usage = out.get("usage") or {}
             logger.warning(
                 "replay %s unusable: finish=%s content_chars=%d completion_tokens=%s "
