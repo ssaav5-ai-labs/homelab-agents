@@ -92,6 +92,23 @@ def _patch(base: str | None, old: str, new: str, replace_all: Any) -> str:
     return base.replace(old, str(new)) if replace_all else base.replace(old, str(new), 1)
 
 
+_FRONTMATTER_KEY = re.compile(r"[A-Za-z_][\w-]*:")
+
+
+class NoChange(ExportError):
+    """The record matches main: nothing to export (a duplicate or a no-op)."""
+
+
+def _skill_md(content: str) -> str:
+    """Hermes can hand back SKILL.md without its opening ``---`` (homelab-agents
+    #95): put it back when the file plainly starts with frontmatter keys."""
+    text = content.lstrip("\ufeff")
+    first = text.split("\n", 1)[0]
+    if not text.startswith("---") and _FRONTMATTER_KEY.match(first) and "\n---" in text:
+        text = "---\n" + text
+    return text if text.endswith("\n") else text + "\n"
+
+
 def fold(ops: Iterable[dict[str, Any]], repo: SkillRepo) -> dict[str, str | None]:
     """Apply Hermes's operations in order; return the files they change."""
     files: dict[str, str | None] = {}
@@ -119,7 +136,16 @@ def fold(ops: Iterable[dict[str, Any]], repo: SkillRepo) -> dict[str, str | None
             raise ExportError("deleting a whole skill isn't exported; do it by hand")
         else:
             raise ExportError(f"unknown action {action!r}")
-    return files
+    return {
+        p: _skill_md(c) if c is not None and p.endswith("/SKILL.md") else c
+        for p, c in files.items()
+    }
+
+
+def _same(new: str | None, base: str | None) -> bool:
+    if new is None or base is None:
+        return new is base
+    return new.rstrip("\n") == base.rstrip("\n")
 
 
 def build_export(record: dict[str, Any], repo: SkillRepo) -> Export:
@@ -131,6 +157,9 @@ def build_export(record: dict[str, Any], repo: SkillRepo) -> Export:
     files = fold([op for op in ops or [] if isinstance(op, dict)], repo)
     if not files:
         raise ExportError("no file changes")
+    files = {p: c for p, c in files.items() if not _same(c, repo.read(p))}
+    if not files:
+        raise NoChange("no change against main")
     summary = redact_text(str(record.get("summary") or "skill update"))[:100]
     names = sorted({p.split("/")[1] for p in files})
     title = f"hermes: {summary}" if summary else f"hermes: update {', '.join(names)}"
@@ -177,6 +206,10 @@ def export_all(pending_dir: Path, repo: SkillRepo, live: bool, out: Any = sys.st
             else:
                 event["result"] = "dry run"
                 event["files"] = sorted(ex.files)
+            if live:
+                path.unlink(missing_ok=True)
+        except NoChange as exc:
+            event["result"] = f"skipped: {exc}"
             if live:
                 path.unlink(missing_ok=True)
         except ExportError as exc:

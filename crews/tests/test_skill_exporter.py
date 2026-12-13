@@ -67,7 +67,7 @@ def test_batch_ops_apply_in_order():
         repo,
     )
     assert files == {
-        "hermes-skills/lab-status/SKILL.md": "v2 body",
+        "hermes-skills/lab-status/SKILL.md": "v2 body\n",
         "hermes-skills/lab-status/ref/notes.md": "n",
     }
 
@@ -98,7 +98,7 @@ def test_export_names_the_files_and_redacts_the_summary():
         ),
         repo,
     )
-    assert ex.files == {TRIAGE: "b"}
+    assert ex.files == {TRIAGE: "b\n"}
     assert "ghp_abcdefghijklmnopqrstuvwxyz0123456789" not in ex.title
     assert f"`{TRIAGE}`: updated" in ex.body
 
@@ -140,3 +140,29 @@ def test_dry_run_changes_nothing(tmp_path):
     write(tmp_path, record({"action": "edit", "name": "alert-triage", "content": "b"}))
     export_all(tmp_path, repo, live=False, out=io.StringIO())
     assert repo.prs == [] and len(list(tmp_path.glob("*.json"))) == 1
+
+
+LAB = "hermes-skills/lab-status/SKILL.md"
+LAB_MAIN = (
+    "---\nname: lab-status\ndescription: Read-only health summary.\n---\n\n## Steps\n1. Look."
+)
+
+
+def test_missing_frontmatter_opener_is_restored():
+    """homelab-agents #95: Hermes's create came back without the leading ---."""
+    new = LAB_MAIN.removeprefix("---\n") + "\n2. Then the nodes."
+    files = fold([{"action": "edit", "name": "lab-status", "content": new}], FakeRepo())
+    assert files[LAB].startswith("---\nname: lab-status\n") and files[LAB].endswith("nodes.\n")
+    plain = "Just notes, no frontmatter."
+    files = fold([{"action": "edit", "name": "lab-status", "content": plain}], FakeRepo())
+    assert files[LAB] == plain + "\n"
+
+
+def test_a_duplicate_of_main_is_skipped_and_cleared(tmp_path):
+    repo = FakeRepo({LAB: LAB_MAIN})
+    dup = {"action": "create", "name": "lab-status", "content": LAB_MAIN.removeprefix("---\n")}
+    (tmp_path / "5e23701d.json").write_text(json.dumps(record(dup)))
+    out = io.StringIO()
+    assert export_all(tmp_path, repo, live=True, out=out) == 0
+    assert repo.prs == [] and not list(tmp_path.glob("*.json"))
+    assert json.loads(out.getvalue())["result"] == "skipped: no change against main"
