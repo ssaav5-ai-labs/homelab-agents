@@ -31,6 +31,7 @@ BOUNDARY_GLOBS = [
     "crews/src/sre_crews/lab_actions.py",
     "crews/src/sre_crews/chaos_score.py",
     "crews/src/sre_crews/skill_exporter.py",
+    "crews/src/sre_crews/blinding.py",
     "crews/src/sre_crews/chaos_runner/*",
     "crews/src/sre_crews/data/chaos-catalog.yaml",
     "chaos/*",

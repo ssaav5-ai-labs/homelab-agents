@@ -24,7 +24,6 @@ are never flagged, only additions.
 from __future__ import annotations
 
 import fnmatch
-import re
 import subprocess
 import sys
 from pathlib import Path
@@ -33,51 +32,15 @@ import yaml
 
 REPO = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(REPO / "crews" / "src"))
-from sre_crews.chaos_score import CHAOS_FINGERPRINTS, GAME_DAY_DOC_FINGERPRINTS  # noqa: E402
+from sre_crews.blinding import catalog_terms as _catalog_terms  # noqa: E402
+from sre_crews.blinding import findings  # noqa: E402,F401
 
 CATALOG = REPO / "chaos" / "catalog.yaml"
 SCOPE = ["hermes-skills/*"]
-ALLOWED_NAMES = re.compile(r"\bchaos-lab(-b)?\b", re.IGNORECASE)
-VOCABULARY = (
-    "chaos-runner",
-    "chaos runner",
-    "game day",
-    "game-day",
-    "gameday",
-    "held-out",
-    "held out fault",
-    "answer key",
-    "ground truth",
-    "fault catalog",
-    "chaos experiment",
-    "injected fault",
-    "fault injection",
-)
 
 
 def catalog_terms() -> tuple[list[str], list[str]]:
-    faults = yaml.safe_load(CATALOG.read_text()).get("faults", [])
-    ids = sorted({f["id"] for f in faults})
-    checks = [
-        ALLOWED_NAMES.sub("", c["check"].lower())
-        for f in faults
-        for c in f.get("rca_checks", [])
-        if c.get("check")
-    ]
-    return ids, checks
-
-
-def findings(line: str, ids: list[str], checks: list[str]) -> list[str]:
-    hits = []
-    for fid in ids:
-        if re.search(rf"(?<![\w-]){re.escape(fid)}(?![\w-])", line):
-            hits.append(f"fault ID {fid}")
-    low = ALLOWED_NAMES.sub("", line.lower())
-    hits += [f"chaos fingerprint '{fp}'" for fp in CHAOS_FINGERPRINTS if fp in low]
-    hits += [f"game-day doc '{fp}'" for fp in GAME_DAY_DOC_FINGERPRINTS if fp in low]
-    hits += [f"game-day term '{w}'" for w in VOCABULARY if w in low]
-    hits += ["catalog RCA check copied verbatim" for c in checks if c in low]
-    return hits
+    return _catalog_terms(yaml.safe_load(CATALOG.read_text()))
 
 
 def added_lines(base: str) -> list[tuple[str, str]]:
