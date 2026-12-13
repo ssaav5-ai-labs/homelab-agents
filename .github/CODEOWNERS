@@ -4,6 +4,7 @@
 /crews/src/sre_crews/lab_remediate.py        @ssaav5
 /crews/src/sre_crews/lab_actions.py          @ssaav5
 /crews/src/sre_crews/chaos_score.py          @ssaav5
+/crews/src/sre_crews/skill_exporter.py       @ssaav5
 /crews/src/sre_crews/chaos_runner/           @ssaav5
 /crews/src/sre_crews/data/chaos-catalog.yaml @ssaav5
 /chaos/                                      @ssaav5
