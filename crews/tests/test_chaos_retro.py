@@ -114,3 +114,16 @@ def test_run_retro_opens_labelled_prs_once(tmp_path):
     pr = repo.prs[0]
     assert pr["branch"] == "retro/r1-s3" and pr["label"] == LABEL
     assert "F8" not in pr["body"] and "F8" not in pr["title"]
+
+
+def test_the_retro_model_accepts_a_lesson_without_a_report(monkeypatch):
+    """Game day 2 cycle 1: the shared replayer required "report", so every lesson
+    was thrown away as unusable ("no usable edit proposed")."""
+    from sre_crews.chaos_runner import __main__ as cli
+    from sre_crews.chaos_runner.skill_eval import usable
+
+    assert usable(READINESS, "old_string") and not usable(READINESS, "report")
+    assert usable({"report": "x", "signature": "none"}, "report")
+    monkeypatch.setenv("LAB_GATEWAY_URL", "http://gw")
+    monkeypatch.setenv("CHAOS_GATEWAY_KEY", "k")
+    assert cli._retro_model().require == "old_string"
