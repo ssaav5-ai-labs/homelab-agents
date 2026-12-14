@@ -56,7 +56,7 @@ signatures:
       - the Deployment's other replicas are Ready
     action: delete_pod
     target: that pod
-    why: the controller replaces it with a fresh pod from the same spec
+    why: the controller replaces it with a fresh pod from the same spec. Before reporting, compare the pod's readiness probe (path, port), image and spec with the Deployment and its healthy replica. If they match, logs are clean, and the probe fails with 503, the app is reporting not-ready from its own state. Say that as the diagnosis instead of leaving the root cause open or searching for an outside cause.
 
   - id: whole-deployment-stuck
     when:
