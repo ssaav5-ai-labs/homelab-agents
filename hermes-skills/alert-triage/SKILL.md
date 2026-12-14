@@ -1,7 +1,7 @@
 ---
 name: alert-triage
 description: "Diagnose a Grafana Cloud alert. Route warning and critical alerts to the SRE crew's investigate_alert tool and post its report; fall back to read-only cluster checks when the crew is unavailable. Use when a firing alert arrives via the poller or webhook, or when asked to look at a specific alert."
-version: 0.3.1
+version: 0.3.2
 license: MIT
 metadata:
   hermes:
@@ -40,7 +40,7 @@ Call `investigate_alert` with a single alert object carrying the alert's `labels
 
 If the tool errors, times out, or returns "busy", do the read-only checks below yourself and say the crew was not available.
 
-After posting the crew report, follow the `remediate` skill: it decides whether one policy-gated action on `lab_remediate` applies, and reports it.
+After posting the crew report, always follow the `remediate` skill, whatever the confidence: it decides whether one policy-gated action on `lab_remediate` applies, and every alert ends with its incident report (`Incident:` … `RCA:` … `Evidence:`), also when no action is taken.
 
 ## Read-only checks (fallback and info alerts)
 
@@ -64,6 +64,7 @@ After posting the crew report, follow the `remediate` skill: it decides whether 
 1. **First line**: alert name, what's broken, confidence (high / medium / low)
 2. **Evidence**: three to five bullets with the tools used and their results
 3. **Suggested next step**: a proposal for the human, never something already done
+4. **Then the incident report** from `remediate` (its step 5), even with `Action: none`
 
 ## When to say "I don't know"
 

@@ -1,7 +1,7 @@
 ---
 name: remediate
 description: "After the SRE crew diagnoses an alert with medium or high confidence, pick at most one remediation from fault-signatures.yaml and call it on the lab_remediate server (unattended, policy-gated: ADR-0040), then report action, evidence and verification. Use right after alert-triage posts a crew report. Never for anything the signatures don't cover."
-version: 0.1.2
+version: 0.1.3
 license: MIT
 metadata:
   hermes:
@@ -16,7 +16,7 @@ The one place where you may change the cluster without a click. The `lab_remedia
 
 ## 1. Gate: act only on a diagnosis
 
-Go on only if all of these hold, otherwise post the crew report and stop:
+Go on only if all of these hold. Otherwise post the incident report (step 5) with `Signature: none` and `Action: none`, and stop:
 - The crew report's first line says confidence **high** or **medium**.
 - The alert is about one namespace (or one pod or Deployment in it).
 - You have not already called a `lab_remediate` action for this alert.
@@ -40,7 +40,7 @@ Quote label values as in alert-triage (`^[a-z0-9]([a-z0-9.-]*[a-z0-9])?$`, singl
 | `page` | Don't call anything. Tell the human at once that this needs them |
 | `none` | Don't call anything |
 
-Before acting you may call `breaker_status` (it changes nothing). If the breaker is open, don't call an action: report and stop.
+Before acting you may call `breaker_status` (it changes nothing). If the breaker is open, don't call an action: post the incident report (step 5) with `Action: none` and the breaker state in `Result`, and stop.
 
 ### Call shapes
 
@@ -74,6 +74,8 @@ The tool returns one record:
 - `policy: allow`, `executed: true` → read `verification.verified` and `verification.evidence`. If not verified, say so plainly; don't retry.
 
 ## 5. Incident report (Slack)
+
+Every alert ends with this report, also when nothing was done (`Action: none`). The crew report alone isn't an incident report. Keep the field names exactly as below, one per line.
 
 ```
 Incident: <alertname> in <namespace> — <one-line cause>
