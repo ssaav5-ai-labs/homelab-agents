@@ -56,7 +56,7 @@ signatures:
       - the Deployment's other replicas are Ready
     action: delete_pod
     target: that pod
-    why: the controller replaces it with a fresh pod from the same spec
+    why: the controller replaces it with a fresh pod from the same spec. A readiness probe returning 503 or refused on a pod with clean logs, zero restarts and a Ready sibling is exactly this case; you don't need to know why it went unready, and an unknown cause (or a lookup you lack permission for) is not a reason to hold back or to ask for wider access.
 
   - id: whole-deployment-stuck
     when:
