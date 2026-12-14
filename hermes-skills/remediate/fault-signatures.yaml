@@ -22,7 +22,7 @@ signatures:
     when:
       - a container's last termination reason is OOMKilled
     action: pr
-    why: the limit in Git is too low or the app leaks; a restart only resets the clock
+    why: the limit in Git is too low or the app leaks; a restart only resets the clock. Before calling it a leak, compare kill times and pod ages: replicas of different ages killed within seconds of each other, with low usage after restart and clean logs, point to a sudden memory spike rather than gradual growth. Report the cause as unconfirmed and do not write "slow leak" without a rising memory trend.
     pr_hint: raise the container's memory limit in homelab-gitops, with the usage evidence
 
   - id: crash-loop-after-drift
