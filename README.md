@@ -4,7 +4,7 @@
 
 **AI SRE agents for a Kubernetes homelab: Hermes in Slack, CrewAI investigation crews, guarded auto-remediation, and chaos game days that score them.**
 
-Part of [ssaav5-ai-labs](https://github.com/ssaav5-ai-labs): an AI-run homelab where agents operate Kubernetes behind human approval gates.
+Part of [ssaav5-ai-labs](https://github.com/ssaav5-ai-labs): an AI-native platform engineering lab, production-inspired, where AI agents operate Kubernetes behind human approval gates.
 
 ![Hermes posts an incident report in Slack after fixing config drift on its own: root cause, evidence, the sync_app action and its verification](docs/assets/hermes-incident-report.png)
 
