@@ -57,7 +57,7 @@ After posting the crew report, always follow the `remediate` skill, whatever the
 | Pod alerts (CrashLooping, OOMKilled, etc.) | `kubectl describe pod <name> -n <ns>`, `kubectl logs --previous <name> -n <ns> --tail=20`, `kubectl get events -n <ns> --sort-by=.lastTimestamp | tail -10` |
 | HermesDown | Say "I am running, so this alert may be stale." |
 | HermesBudgetLow / generic budget | Report the alert text. |
-| Anything else | Check the namespace's pods, events and recent logs. |
+| Anything else | Check the namespace's pods, events and recent logs. If every pod is Running and Ready, the Application is Synced and the server's logs are clean, but a client's logs show timeouts, also check that the Service has endpoints and compare timeouts with connection refused or 5xx. Report this as a network-path problem between the pods, with that evidence, and propose no action. |
 
 ## Reply format (for Slack)
 
