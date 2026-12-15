@@ -6,7 +6,9 @@
 
 Part of [ssaav5-ai-labs](https://github.com/ssaav5-ai-labs): an AI-run homelab where agents operate Kubernetes behind human approval gates.
 
-<!-- screenshot: Slack incident report from Hermes (docs/img/hermes-incident-report.png) -->
+![Hermes posts an incident report in Slack after fixing config drift on its own: root cause, evidence, the sync_app action and its verification](docs/assets/hermes-incident-report.png)
+
+<sub>Game day 1, cycle 3: Hermes detects a crash-looping pod, the crew finds the cause, and lab-remediate syncs the app back to Git with nobody watching.</sub>
 
 ## What this shows
 
@@ -82,6 +84,10 @@ flowchart TB
 
 - Read access: [ADR 0028](https://github.com/ssaav5-ai-labs/handbook/blob/main/docs/decisions/0028-agent-read-access-through-upstream-mcp-sidecars.md), [ADR 0042](https://github.com/ssaav5-ai-labs/handbook/blob/main/docs/decisions/0042-lab-agents-read-through-a-copy-of-view.md).
 - Write paths: [ADR 0029](https://github.com/ssaav5-ai-labs/handbook/blob/main/docs/decisions/0029-agent-writes-only-through-an-approval-gated-mcp-server.md), [ADR 0040](https://github.com/ssaav5-ai-labs/handbook/blob/main/docs/decisions/0040-guarded-auto-remediation-with-circuit-breaker.md), [ADR 0038](https://github.com/ssaav5-ai-labs/handbook/blob/main/docs/decisions/0038-claude-coordinates-changes-gitops-only-write-path.md).
+
+Game days talk to the operator through their own Slack app: a rehearsal checks that approvals reach the runner, and each cycle posts its scores.
+
+![Game Day Approvals app in Slack: an approvals rehearsal and a cycle summary with per-slot scores](docs/assets/game-day-approvals.png)
 
 ## How an incident runs
 
