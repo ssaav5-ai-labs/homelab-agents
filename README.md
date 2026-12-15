@@ -91,6 +91,8 @@ Game days talk to the operator through their own Slack app: a rehearsal checks t
 
 ## How an incident runs
 
+![Animated timeline: a config drift is detected, diagnosed by the read-only crew, fixed by lab-remediate and verified 13 minutes 15 seconds after the fault, with nobody watching](docs/assets/incident-flow.svg)
+
 Timings are from the best incident in [chaos game day 1](https://github.com/ssaav5-ai-labs/handbook/blob/main/docs/domains/ai-stack/report-chaos-game-day-1.md): a config-drift fault, fixed and verified with nobody watching.
 
 ```mermaid
