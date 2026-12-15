@@ -66,6 +66,14 @@ signatures:
     target: the Deployment
     why: pods are replaced one at a time from the same spec
 
+  - id: traffic-blocked-between-healthy-pods
+    when:
+      - a client's logs show every request to a Service timing out (timeouts, not connection refused and not DNS errors)
+      - the server pods are Running and Ready, the Service's Endpoints list them, and the NetworkPolicies allow the path
+      - the Application is Synced and nothing is crash-looping
+    action: none
+    why: the path between client and server is blocked even though every Kubernetes object looks fine. Name this as a network partition between the two workloads (total loss of traffic, not slowness or partial loss) and report it instead of leaving the cause open. Look at the client pod's own events and any network-level objects attached to it for the cause. Restarting or syncing won't help, so report and don't act.
+
   - id: pods-replaced-and-recovering
     when:
       - pods were deleted or restarted, and each replacement turned Ready
