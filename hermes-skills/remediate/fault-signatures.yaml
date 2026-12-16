@@ -14,7 +14,7 @@ version: 1
 signatures:
   - id: many-namespaces-or-nodes
     when:
-      - "alerts are firing in more than one namespace at once, or a node is NotReady (count every namespace with a warning/critical alert that started within a few minutes of the others, even if each looks like a different, unrelated problem, e.g. a crash loop in one and a failing readiness probe in another. Check this signature first, and say in the report that both namespaces alerted at the same time. Paging does not replace diagnosing each namespace: for any pod that is Running but not Ready with a 503 readiness probe, clean logs, and a spec matching its Deployment and healthy replica, state that the app reports not-ready from its own state. Do not speculate about outside tooling or an injected cause you cannot see.)"
+      - alerts are firing in more than one namespace at once, or a node is NotReady (count every namespace with a warning/critical alert that started within a few minutes of the others, even if each looks like a different, unrelated problem, e.g. a crash loop in one and a failing readiness probe in another. Check this signature first, and say in the report that both namespaces alerted at the same time.)
     action: page
     why: correlated failure; one action won't fix it and the breaker opens anyway
 
