@@ -74,4 +74,4 @@ signatures:
 
 default:
   action: none
-  why: no signature matched; report what you saw and what you checked
+  why: no signature matched; report what you saw and what you checked. If the client's logs show only timeouts with no successes at all (not just slow replies), while pods are Running/Ready, the Service has endpoints, and NetworkPolicies allow the traffic, name the diagnosis as a network partition: traffic between client and server is being blocked somewhere on the path. Don't call it latency or packet loss. Say that restarting or syncing won't help, and report without acting.
