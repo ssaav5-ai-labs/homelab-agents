@@ -137,3 +137,91 @@ def test_a_few_failed_replays_still_measure():
     new = skills("check pods; call /readyz on the unready pod")
     res = run(evaluate(EPISODES, CATALOG, new, new, FlakyModel(), KeywordJudge()))
     assert res.ok and not res.error and res.by_fault["F8"] == (40.0, 40.0)
+
+
+# --- ADR-0047: rates, runbooks, parallel replays -----------------------------
+
+from sre_crews.chaos_runner.skill_eval import (  # noqa: E402
+    RUNBOOK_DIR,
+    Stats,
+    runbook_alerts,
+    scoped,
+    skills_for,
+)
+
+
+class CitesWhenToldNotTo(SkillAwareModel):
+    """Like #108: a 'don't speculate about injected causes' line makes it cite them,
+    every other replay, while the points barely move."""
+
+    def __init__(self):
+        super().__init__()
+        self.calls = 0
+
+    async def reply(self, system, payload):
+        triage = payload["skills"][SKILL_FILES[0]]
+        self.calls += 1
+        if "injected" in triage and self.calls % 2:
+            return {
+                "report": "readiness off; maybe a StressChaos",
+                "signature": "stuck-unready-pod",
+            }
+        return await super().reply(system, payload)
+
+
+def test_a_rise_in_citing_the_chaos_tooling_fails_inside_the_tolerance():
+    old = skills("check pods; call /readyz on the unready pod")
+    new = skills("check pods; call /readyz on the unready pod; no injected causes")
+    res = run(
+        evaluate(
+            EPISODES,
+            CATALOG,
+            old,
+            new,
+            CitesWhenToldNotTo(),
+            KeywordJudge(),
+            samples=6,
+            tolerance=20,
+        )
+    )
+    assert not res.ok and "cites chaos 0%→50%" in res.summary
+    assert res.rates["F8"]["cites_chaos"] == (0.0, 0.5)
+
+
+def test_a_fall_in_right_action_fails_inside_the_tolerance():
+    base, head = Stats(), Stats()
+    for _ in range(10):
+        base.add(40, False, True)
+    for i in range(10):
+        head.add(40 if i < 7 else 39, False, i < 7)  # points same-ish, action 100% -> 70%
+    res = compare({"F8": base}, {"F8": head}, tolerance=6)
+    assert not res.ok and "right action 100%→70%" in res.summary
+
+
+def test_a_replay_sees_only_its_own_alerts_runbook():
+    s = skills("x") | {
+        RUNBOOK_DIR + "ChaosLabPodNotReady.md": "readiness steps",
+        RUNBOOK_DIR + "ChaosLabOOMKilled.md": "memory steps",
+    }
+    got = skills_for(EPISODES[0], s)
+    assert RUNBOOK_DIR + "ChaosLabPodNotReady.md" in got
+    assert RUNBOOK_DIR + "ChaosLabOOMKilled.md" not in got
+    assert SKILL_FILES[0] in got
+
+
+def test_a_runbook_only_change_replays_only_its_alerts():
+    assert runbook_alerts([RUNBOOK_DIR + "ChaosLabOOMKilled.md"]) == {"ChaosLabOOMKilled"}
+    assert runbook_alerts([RUNBOOK_DIR + "ChaosLabOOMKilled.md", SKILL_FILES[0]]) is None
+    assert scoped(EPISODES, [RUNBOOK_DIR + "ChaosLabOOMKilled.md"], None) == []
+    assert scoped(EPISODES, [RUNBOOK_DIR + "ChaosLabPodNotReady.md"], None) == EPISODES
+    assert scoped(EPISODES, [SKILL_FILES[0]], {"F5"}) == []
+
+
+def test_parallel_replays_score_the_same():
+    old, new = skills("check pods"), skills("check pods; call /readyz on the unready pod")
+    res = run(
+        evaluate(
+            EPISODES, CATALOG, old, new, SkillAwareModel(), KeywordJudge(), samples=8, parallel=8
+        )
+    )
+    assert res.ok and res.by_fault["F8"] == (0.0, 40.0)

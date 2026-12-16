@@ -4,6 +4,12 @@ Without ``--live`` it runs a scripted cycle on fakes and touches nothing, so a
 ``kubectl create job --from`` without the flag is harmless. ``--live`` wires the
 real adapters and refuses while any of them is still a stub.
 
+``--trial --faults F5 --repeat 3`` (ADR-0047) runs one fault several times as a
+single-fault live trial: no game-day harness check, no retro, no Slack cards,
+records saved as ``runs/trial-<run id>/`` and kept out of game-day totals. Only
+single-namespace faults in ``chaos-lab`` are allowed, so a trial can never open
+the breaker (B1 and other composites are refused) and nobody has to reset it.
+
 Exit codes: 0 done, 2 config error or stubbed live run, 3 safety gate stopped the
 cycle, 4 a cleanup failed (the lab may still be broken: look before the next run).
 """
@@ -39,6 +45,13 @@ def _parser() -> argparse.ArgumentParser:
     p.add_argument(
         "--live", action="store_true", help="act on the cluster (default: dry run on fakes)"
     )
+    p.add_argument(
+        "--trial",
+        action="store_true",
+        help="single-fault live trial (ADR-0047): repeats --faults, no game-day check, "
+        "no retro, no Slack cards; composites and other namespaces are refused",
+    )
+    p.add_argument("--repeat", type=int, default=3, help="trial: runs of each fault (1-5)")
     p.add_argument(
         "--test-approvals",
         action="store_true",
@@ -204,6 +217,35 @@ def exit_code(result: CycleResult) -> int:
     return 0
 
 
+TRIAL_NAMESPACE = "chaos-lab"
+MAX_REPEAT = 5
+
+
+def trial_faults(faults: list[str] | None, repeat: int, cfg: RunnerConfig) -> list[str]:
+    """The trial's slot order, or ValueError if any fault isn't allowed in a trial."""
+    from .config import load_catalog
+    from .recipes import fault_parts
+
+    if not faults:
+        raise ValueError("--trial needs --faults")
+    if not 1 <= repeat <= MAX_REPEAT:
+        raise ValueError(f"--repeat must be 1-{MAX_REPEAT}")
+    catalog = load_catalog()
+    for f in faults:
+        parts = fault_parts(f, catalog, cfg)
+        if len(parts) != 1 or parts[0][1] != TRIAL_NAMESPACE:
+            raise ValueError(
+                f"{f} is not allowed in a trial: only single faults in {TRIAL_NAMESPACE}"
+            )
+    return [f for f in faults for _ in range(repeat)]
+
+
+def as_trial(cfg: RunnerConfig) -> None:
+    cfg.game_day = None
+    cfg.retro = False
+    cfg.run_id = "trial-" + cfg.run_id
+
+
 def main(argv: list[str] | None = None, out: IO[str] | None = None) -> int:
     out = out or sys.stdout
     args = _parser().parse_args(argv)
@@ -212,6 +254,9 @@ def main(argv: list[str] | None = None, out: IO[str] | None = None) -> int:
         faults = [f.strip() for f in args.faults.split(",") if f.strip()] if args.faults else None
         if faults:
             cfg.check_faults(faults)
+        if args.trial:
+            faults = trial_faults(faults, args.repeat, cfg)
+            as_trial(cfg)
     except (ValueError, FileNotFoundError, TypeError) as exc:
         print(f"config error: {exc}", file=sys.stderr)
         return 2
@@ -229,6 +274,10 @@ def main(argv: list[str] | None = None, out: IO[str] | None = None) -> int:
         if missing := stubbed(ports):
             print(f"refusing --live: still stubs: {', '.join(missing)}", file=sys.stderr)
             return 2
+        if args.trial:
+            from .approvals import NoApprovals
+
+            ports.approvals = NoApprovals()
     else:
         ports = dry_run_ports(cfg)
         faults = faults or ["F8"]
@@ -244,7 +293,12 @@ def main(argv: list[str] | None = None, out: IO[str] | None = None) -> int:
     )
     out.write(
         json.dumps(
-            {"event": "done", "scores": [s.total for s in result.scores], "stopped": result.stopped}
+            {
+                "event": "done",
+                "trial": args.trial,
+                "scores": [s.total for s in result.scores],
+                "stopped": result.stopped,
+            }
         )
         + "\n"
     )
