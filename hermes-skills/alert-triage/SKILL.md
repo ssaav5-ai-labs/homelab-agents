@@ -72,7 +72,7 @@ After posting the crew report, always follow the `remediate` skill, whatever the
 
 ## When to say "I don't know"
 
-If no evidence is found after the checks above, say "I don't know" and list what was checked. Never fabricate findings.
+If no evidence is found after the checks above, say "I don't know" and list what was checked. Never fabricate findings. Don't present a cause you couldn't verify as the likely one, and a forbidden/RBAC error on an extra lookup is not evidence for anything. For a pod that is Running but not Ready while a sibling replica is Ready, diff its spec, image and readiness probe against the healthy sibling. If they are identical, the logs are clean and the probe returns 503, say the app itself is reporting not-ready, and treat that as the diagnosis.
 
 ## Limits
 
