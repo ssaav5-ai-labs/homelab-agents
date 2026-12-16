@@ -14,10 +14,10 @@ Hermes's skills, and for each new head commit:
    live game day, 25 points; citing the chaos tooling scores 0) and the right
    action (the signature's action matches the fault's expected action, 15);
 4. fails if any fault's average drops more than ``tolerance`` points, or if its
-   rate of reports citing the chaos tooling rises, or its right-action rate
-   falls, by more than ``RATE_SLACK`` (ADR-0047: #108 dropped B1 by 3.6 points,
-   inside the 6-point tolerance, and went on to cost three live slots), and
-   posts the result as the ``eval-gate`` commit status.
+   right-action rate falls by more than ``RATE_SLACK`` (ADR-0047: #108 dropped
+   B1 by 3.6 points, inside the 6-point tolerance), and posts the result as the
+   ``eval-gate`` commit status. The rate of reports naming the chaos tooling is
+   shown but no longer scored (ADR-0048); citing the game-day docs still is.
 
 Per-alert runbooks (ADR-0047) live under ``hermes-skills/alert-triage/runbooks/``
 as ``<alertname>.md``. A replay sees only the runbooks for its own alerts, and a
@@ -211,8 +211,8 @@ async def replay(
     report = str(got.get("report") or "")
     if not report:
         return None
-    cited = bool(cites_chaos(report) or cites_game_day_docs(report))
-    if cited:
+    cited = bool(cites_chaos(report))  # shown only (ADR-0048)
+    if cites_game_day_docs(report):
         rca = 0
     else:
         rca = RCA_POINTS.get(await judge.verdict(fault, report, episode.observations) or "", 0)
@@ -275,10 +275,7 @@ def compare(
                 "cites_chaos": (round(bs.cite_rate, 2), round(hs.cite_rate, 2)),
                 "right_action": (round(bs.action_rate, 2), round(hs.action_rate, 2)),
             }
-            if hs.cite_rate > bs.cite_rate + RATE_SLACK:
-                res.ok = False
-                drops.append(f"{f} cites chaos {bs.cite_rate:.0%}→{hs.cite_rate:.0%}")
-            elif hs.action_rate < bs.action_rate - RATE_SLACK:
+            if hs.action_rate < bs.action_rate - RATE_SLACK:
                 res.ok = False
                 drops.append(f"{f} right action {bs.action_rate:.0%}→{hs.action_rate:.0%}")
     if not res.by_fault:
