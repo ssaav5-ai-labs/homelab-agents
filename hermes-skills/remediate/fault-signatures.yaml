@@ -69,6 +69,7 @@ signatures:
   - id: pods-replaced-and-recovering
     when:
       - pods were deleted or restarted, and each replacement turned Ready
+      - the alert's own symptom has stopped (e.g. client logs no longer show timeouts or errors). If pods are all Ready with endpoints but clients still only see timeouts, this is not recovery: name the signature as no match, action none, and say the traffic path is the suspect.
     action: none
     why: the controller already fixed it; acting again only adds churn
 
