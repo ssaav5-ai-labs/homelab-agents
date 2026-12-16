@@ -16,7 +16,7 @@ signatures:
     when:
       - alerts are firing in more than one namespace at once, or a node is NotReady (count every namespace with a warning/critical alert that started within a few minutes of the others, even if each looks like a different, unrelated problem, e.g. a crash loop in one and a failing readiness probe in another. Check this signature first, and say in the report that both namespaces alerted at the same time.)
     action: page
-    why: correlated failure; one action won't fix it and the breaker opens anyway
+    why: correlated failure; one action won't fix it and the breaker opens anyway. In the page, give each namespace its own diagnosis with the evidence (events, probe status, spec vs Git) and say whether the failure modes match. A crash loop in one namespace and a 503 readiness failure on a long-running pod in another are different symptoms, so don't present them as one root cause. Don't speculate about who or what changed the spec unless the evidence shows it.
 
   - id: out-of-memory
     when:
