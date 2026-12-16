@@ -26,6 +26,8 @@ Extract from the incoming alert context:
 
 ## Choose a path
 
+First, list the distinct namespaces that have a warning/critical alert starting within a few minutes of each other. If there is more than one, even when the symptoms look unrelated (for example a crash loop in one and unready pods in another), treat it as a correlated incident. Check the multi-namespace signature before any single-namespace one, look at each affected namespace yourself (pods, events, Deployment), and state in the first line of the report that both namespaces alerted at the same time. When a tool rejects an optional argument, omit it rather than passing the string "null".
+
 | Alert | Path |
 |---|---|
 | `severity` is `warning` or `critical` | Call the `investigate_alert` tool (the crews MCP server) |
