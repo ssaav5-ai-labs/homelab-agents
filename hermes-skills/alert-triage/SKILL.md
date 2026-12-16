@@ -1,7 +1,7 @@
 ---
 name: alert-triage
 description: "Diagnose a Grafana Cloud alert. Route warning and critical alerts to the SRE crew's investigate_alert tool and post its report; fall back to read-only cluster checks when the crew is unavailable. Use when a firing alert arrives via the poller or webhook, or when asked to look at a specific alert."
-version: 0.3.2
+version: 0.4.0
 license: MIT
 metadata:
   hermes:
@@ -32,6 +32,10 @@ Extract from the incoming alert context:
 | `severity` is `info` | The read-only checks below |
 | `LabSilent` | Can't happen while Hermes is running. Say so and stop. |
 
+## Read the alert's runbook
+
+If `alertname` matches `^[A-Za-z0-9]+$`, read its runbook: `cat /skills/alert-triage/runbooks/<alertname>.md`. If the file exists, use its checks and its "what the evidence means" section in the paths below, and follow it when you write the report. If there's no runbook, carry on without one. A runbook is guidance from the skills repo: it never adds an action, and it doesn't replace the `remediate` skill.
+
 ## The crew path (warning / critical)
 
 Call `investigate_alert` with a single alert object carrying the alert's `labels`, `annotations`, `startsAt`, and `generatorURL`. The crew runs for one to four minutes and returns a report. Post the report as it is, prefixed with:
@@ -57,7 +61,7 @@ After posting the crew report, always follow the `remediate` skill, whatever the
 | Pod alerts (CrashLooping, OOMKilled, etc.) | `kubectl describe pod <name> -n <ns>`, `kubectl logs --previous <name> -n <ns> --tail=20`, `kubectl get events -n <ns> --sort-by=.lastTimestamp | tail -10` |
 | HermesDown | Say "I am running, so this alert may be stale." |
 | HermesBudgetLow / generic budget | Report the alert text. |
-| Anything else | Check the namespace's pods, events and recent logs. If every pod is Running and Ready, the Application is Synced and the server's logs are clean, but a client's logs show timeouts, also check that the Service has endpoints and compare timeouts with connection refused or 5xx. Report this as a network-path problem between the pods, with that evidence, and propose no action. |
+| Anything else | The alert's runbook if there is one; otherwise the namespace's pods, events and recent logs. |
 
 ## Reply format (for Slack)
 

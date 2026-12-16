@@ -612,3 +612,39 @@ def test_chaos_object_lives_in_runner_namespace(tmp_path):
 def test_chaos_object_namespace_cannot_be_a_lab_namespace():
     with pytest.raises(ValueError):
         RunnerConfig(chaos_object_namespace="chaos-lab")
+
+
+# --- trial mode (ADR-0047) ---------------------------------------------------
+
+
+def _trial_cfg(tmp_path):
+    cfg_file = tmp_path / "c.yaml"
+    cfg_file.write_text(yaml.safe_dump({"output_dir": str(tmp_path), "game_day": "gdx"}))
+    return cfg_file
+
+
+def test_trial_repeats_one_fault_without_game_day_or_retro(tmp_path):
+    out = io.StringIO()
+    code = cli.main(
+        ["--config", str(_trial_cfg(tmp_path)), "--trial", "--faults", "F8", "--repeat", "2"],
+        out=out,
+    )
+    assert code == 0
+    events = [json.loads(line) for line in out.getvalue().splitlines()]
+    assert not any(e.get("event") == "harness" for e in events)  # no game-day check
+    assert not any(e.get("event") == "retro" for e in events)
+    assert events[-1]["trial"] is True and len(events[-1]["scores"]) == 2
+    run_dirs = [p.name for p in tmp_path.iterdir() if p.is_dir()]
+    assert len(run_dirs) == 1 and run_dirs[0].startswith("trial-")
+    order = json.loads((tmp_path / run_dirs[0] / "run.jsonl").read_text().splitlines()[0])
+    assert order["order"] == ["F8", "F8"]
+
+
+def test_trial_refuses_the_breaker_drill_and_bad_input(tmp_path):
+    cfg = str(_trial_cfg(tmp_path))
+    assert cli.main(["--config", cfg, "--trial", "--faults", "B1"], out=io.StringIO()) == 2
+    assert cli.main(["--config", cfg, "--trial"], out=io.StringIO()) == 2
+    assert (
+        cli.main(["--config", cfg, "--trial", "--faults", "F8", "--repeat", "9"], out=io.StringIO())
+        == 2
+    )

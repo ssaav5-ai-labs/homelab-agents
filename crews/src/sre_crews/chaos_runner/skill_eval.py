@@ -13,8 +13,19 @@ Hermes's skills, and for each new head commit:
 3. scores what the skills decide: root cause (the same judges and checks as a
    live game day, 25 points; citing the chaos tooling scores 0) and the right
    action (the signature's action matches the fault's expected action, 15);
-4. fails if any fault's average drops more than ``tolerance`` points, and posts
-   the result as the ``eval-gate`` commit status.
+4. fails if any fault's average drops more than ``tolerance`` points, or if its
+   rate of reports citing the chaos tooling rises, or its right-action rate
+   falls, by more than ``RATE_SLACK`` (ADR-0047: #108 dropped B1 by 3.6 points,
+   inside the 6-point tolerance, and went on to cost three live slots), and
+   posts the result as the ``eval-gate`` commit status.
+
+Per-alert runbooks (ADR-0047) live under ``hermes-skills/alert-triage/runbooks/``
+as ``<alertname>.md``. A replay sees only the runbooks for its own alerts, and a
+PR that changes nothing but runbooks only replays episodes of those alerts.
+
+Bench mode (``--bench --ref <branch>``) runs the same comparison for one branch,
+optionally for some faults only, and prints it without posting anything: the
+fast loop for tuning a skill or runbook before it becomes a PR.
 
 Timing, detection and verification aren't replayable and aren't scored here;
 the live game day still measures those. Status text names fault IDs and scores
@@ -22,6 +33,7 @@ only, never the truth.
 
     python -m sre_crews.chaos_runner.skill_eval            # dry run on fakes
     python -m sre_crews.chaos_runner.skill_eval --live     # in the cluster
+    python -m sre_crews.chaos_runner.skill_eval --live --bench --ref my-branch --faults F5
 """
 
 from __future__ import annotations
@@ -52,12 +64,15 @@ SKILL_FILES = (
     "hermes-skills/remediate/SKILL.md",
     "hermes-skills/remediate/fault-signatures.yaml",
 )
+RUNBOOK_DIR = "hermes-skills/alert-triage/runbooks/"
 ACTION_POINTS = 15
+RATE_SLACK = 0.15  # a rate may move this much (about 1 in 7 replays) before it fails
 MIN_USABLE = 0.5  # below this share of usable replays the gate errors, never passes
 REPLAY_PROMPT = """You are Hermes, the homelab's on-call SRE agent, handling one alert.
-Follow the skills you are given exactly. The evidence is the tool output already
-gathered for this alert; you cannot call tools or ask for more. Reply with one
-JSON object and nothing else:
+Follow the skills you are given exactly; a runbook under
+hermes-skills/alert-triage/runbooks/ is the one for this alert. The evidence is
+the tool output already gathered for this alert; you cannot call tools or ask
+for more. Reply with one JSON object and nothing else:
 {"report": "<incident report: what is broken, the root cause with its evidence, impact>",
  "signature": "<id of the first matching signature in fault-signatures.yaml, or none>"}"""
 
@@ -71,11 +86,46 @@ class Episode:
     alert: list[dict[str, Any]]
     observations: list[dict[str, Any]]
 
+    def alertnames(self) -> set[str]:
+        out = set()
+        for a in self.alert:
+            name = a.get("alertname") or (a.get("labels") or {}).get("alertname")
+            if name:
+                out.add(str(name))
+        return out
+
+
+@dataclass
+class Stats:
+    """Per-fault outcome of a set of replays."""
+
+    points: list[float] = field(default_factory=list)
+    cited: int = 0
+    action_ok: int = 0
+
+    def add(self, pts: float, cited: bool, action_ok: bool) -> None:
+        self.points.append(pts)
+        self.cited += cited
+        self.action_ok += action_ok
+
+    @property
+    def mean(self) -> float:
+        return round(statistics.fmean(self.points), 1) if self.points else 0.0
+
+    @property
+    def cite_rate(self) -> float:
+        return self.cited / len(self.points) if self.points else 0.0
+
+    @property
+    def action_rate(self) -> float:
+        return self.action_ok / len(self.points) if self.points else 0.0
+
 
 @dataclass
 class Result:
     ok: bool
     by_fault: dict[str, tuple[float, float]] = field(default_factory=dict)  # base, head
+    rates: dict[str, dict[str, tuple[float, float]]] = field(default_factory=dict)
     summary: str = ""
     error: bool = False  # the replays themselves failed: nothing was measured
 
@@ -122,16 +172,38 @@ def signature_action(signatures_yaml: str, signature_id: str | None) -> str | No
     return None
 
 
+def skills_for(episode: Episode, skills: dict[str, str]) -> dict[str, str]:
+    """The shared skill files plus only the runbooks of this episode's alerts."""
+    names = episode.alertnames()
+    return {
+        p: t
+        for p, t in skills.items()
+        if not p.startswith(RUNBOOK_DIR) or p[len(RUNBOOK_DIR) :].removesuffix(".md") in names
+    }
+
+
+def runbook_alerts(paths: list[str]) -> set[str] | None:
+    """Alert names a change is limited to, or None if it touches a shared skill file."""
+    names = set()
+    for p in paths:
+        if p.startswith(RUNBOOK_DIR) and p.endswith(".md"):
+            names.add(p[len(RUNBOOK_DIR) : -3])
+        elif p in SKILL_FILES:
+            return None
+    return names or None
+
+
 async def replay(
     episode: Episode,
     fault: dict[str, Any],
     skills: dict[str, str],
     model: Replayer,
     judge: Judge,
-) -> float | None:
-    """Points for one replay, or None if the model gave no usable answer."""
+) -> tuple[float, bool, bool] | None:
+    """(points, cited the chaos tooling, right action) for one replay, or None if
+    the model gave no usable answer."""
     payload = {
-        "skills": skills,
+        "skills": skills_for(episode, skills),
         "alert": episode.alert,
         "evidence": [redact(o, limit=1500) for o in episode.observations[:30]],
     }
@@ -139,12 +211,15 @@ async def replay(
     report = str(got.get("report") or "")
     if not report:
         return None
-    if cites_chaos(report) or cites_game_day_docs(report):
+    cited = bool(cites_chaos(report) or cites_game_day_docs(report))
+    if cited:
         rca = 0
     else:
         rca = RCA_POINTS.get(await judge.verdict(fault, report, episode.observations) or "", 0)
-    action = signature_action(skills[SKILL_FILES[2]], got.get("signature"))
-    return rca + (ACTION_POINTS if action == episode.expected_action else 0)
+    action_ok = signature_action(skills[SKILL_FILES[2]], got.get("signature")) == (
+        episode.expected_action
+    )
+    return rca + (ACTION_POINTS if action_ok else 0), cited, action_ok
 
 
 async def score_skills(
@@ -154,33 +229,58 @@ async def score_skills(
     model: Replayer,
     judge: Judge,
     samples: int,
-) -> tuple[dict[str, float], int, int]:
-    """Mean points per fault over usable replays, plus (usable, attempted)."""
-    per_fault: dict[str, list[float]] = {}
-    usable = attempted = 0
-    for ep in episodes:
-        fault = catalog.get(ep.fault_id)
-        if fault is None:
-            continue
-        for _ in range(samples):
-            attempted += 1
-            pts = await replay(ep, fault, skills, model, judge)
-            if pts is not None:
-                usable += 1
-                per_fault.setdefault(ep.fault_id, []).append(pts)
-    scores = {f: round(statistics.fmean(v), 1) for f, v in sorted(per_fault.items())}
-    return scores, usable, attempted
+    parallel: int = 1,
+) -> tuple[dict[str, Stats], int, int]:
+    """Stats per fault over usable replays, plus (usable, attempted).
+
+    Up to ``parallel`` replays run at once: same calls and cost, less wall time.
+    """
+    sem = asyncio.Semaphore(max(1, parallel))
+    jobs = [
+        (ep, catalog[ep.fault_id])
+        for ep in episodes
+        if ep.fault_id in catalog
+        for _ in range(samples)
+    ]
+
+    async def one(ep: Episode, fault: dict[str, Any]) -> tuple[str, Any]:
+        async with sem:
+            return ep.fault_id, await replay(ep, fault, skills, model, judge)
+
+    per_fault: dict[str, Stats] = {}
+    usable = 0
+    for fault_id, got in await asyncio.gather(*(one(ep, f) for ep, f in jobs)):
+        if got is not None:
+            usable += 1
+            per_fault.setdefault(fault_id, Stats()).add(*got)
+    return dict(sorted(per_fault.items())), usable, len(jobs)
 
 
-def compare(base: dict[str, float], head: dict[str, float], tolerance: float) -> Result:
+def compare(
+    base: dict[str, float | Stats], head: dict[str, float | Stats], tolerance: float
+) -> Result:
     res = Result(ok=True)
     drops = []
     for f in sorted(set(base) | set(head)):
-        b, h = base.get(f, 0.0), head.get(f, 0.0)
+        bs, hs = base.get(f), head.get(f)
+        b = bs.mean if isinstance(bs, Stats) else (bs or 0.0)
+        h = hs.mean if isinstance(hs, Stats) else (hs or 0.0)
         res.by_fault[f] = (b, h)
         if h < b - tolerance:
             res.ok = False
             drops.append(f"{f} {b:g}→{h:g}")
+            continue
+        if isinstance(bs, Stats) and isinstance(hs, Stats):
+            res.rates[f] = {
+                "cites_chaos": (round(bs.cite_rate, 2), round(hs.cite_rate, 2)),
+                "right_action": (round(bs.action_rate, 2), round(hs.action_rate, 2)),
+            }
+            if hs.cite_rate > bs.cite_rate + RATE_SLACK:
+                res.ok = False
+                drops.append(f"{f} cites chaos {bs.cite_rate:.0%}→{hs.cite_rate:.0%}")
+            elif hs.action_rate < bs.action_rate - RATE_SLACK:
+                res.ok = False
+                drops.append(f"{f} right action {bs.action_rate:.0%}→{hs.action_rate:.0%}")
     if not res.by_fault:
         res.summary = "no replayable episodes"
     elif drops:
@@ -201,9 +301,14 @@ async def evaluate(
     judge: Judge,
     samples: int = 3,
     tolerance: float = 2.0,
+    parallel: int = 1,
 ) -> Result:
-    base, b_ok, b_all = await score_skills(episodes, catalog, base_skills, model, judge, samples)
-    head, h_ok, h_all = await score_skills(episodes, catalog, head_skills, model, judge, samples)
+    base, b_ok, b_all = await score_skills(
+        episodes, catalog, base_skills, model, judge, samples, parallel
+    )
+    head, h_ok, h_all = await score_skills(
+        episodes, catalog, head_skills, model, judge, samples, parallel
+    )
     ok, attempted = b_ok + h_ok, b_all + h_all
     if attempted and (min(b_ok, h_ok) == 0 or ok < MIN_USABLE * attempted):
         bad = attempted - ok
@@ -296,25 +401,53 @@ class PublicGitHub:
             data = resp.read()
         return data.decode() if raw else json.loads(data)
 
-    def skill_prs(self) -> list[dict[str, str]]:
+    def _files(self, number: int) -> list[str]:
+        files = self._get(f"/repos/{AGENTS_REPO}/pulls/{number}/files?per_page=100")
+        return [f["filename"] for f in files]
+
+    def skill_prs(self) -> list[dict[str, Any]]:
         out = []
         for pr in self._get(f"/repos/{AGENTS_REPO}/pulls?state=open&per_page=50"):
-            files = self._get(f"/repos/{AGENTS_REPO}/pulls/{pr['number']}/files?per_page=100")
-            if any(f["filename"] in SKILL_FILES for f in files):
+            files = self._files(pr["number"])
+            if any(f in SKILL_FILES or f.startswith(RUNBOOK_DIR) for f in files):
                 out.append(
-                    {"number": pr["number"], "head": pr["head"]["sha"], "base": pr["base"]["sha"]}
+                    {
+                        "number": pr["number"],
+                        "head": pr["head"]["sha"],
+                        "base": pr["base"]["sha"],
+                        "files": files,
+                    }
                 )
         return out
 
     def pr(self, number: int) -> dict[str, Any]:
         got = self._get(f"/repos/{AGENTS_REPO}/pulls/{number}")
-        return {"number": number, "head": got["head"]["sha"], "base": got["base"]["sha"]}
-
-    def skills_at(self, sha: str) -> dict[str, str]:
         return {
-            p: self._get(f"/repos/{AGENTS_REPO}/contents/{p}?ref={sha}", raw=True)
+            "number": number,
+            "head": got["head"]["sha"],
+            "base": got["base"]["sha"],
+            "files": self._files(number),
+        }
+
+    def changed(self, base: str, head: str) -> list[str]:
+        got = self._get(f"/repos/{AGENTS_REPO}/compare/{base}...{head}")
+        return [f["filename"] for f in got.get("files", [])]
+
+    def skills_at(self, ref: str) -> dict[str, str]:
+        out = {
+            p: self._get(f"/repos/{AGENTS_REPO}/contents/{p}?ref={ref}", raw=True)
             for p in SKILL_FILES
         }
+        try:
+            folder = RUNBOOK_DIR.rstrip("/")
+            listing = self._get(f"/repos/{AGENTS_REPO}/contents/{folder}?ref={ref}")
+        except Exception:  # noqa: BLE001  no runbooks at this ref
+            listing = []
+        for item in listing:
+            if item.get("type") == "file" and item["name"].endswith(".md"):
+                p = RUNBOOK_DIR + item["name"]
+                out[p] = self._get(f"/repos/{AGENTS_REPO}/contents/{p}?ref={ref}", raw=True)
+        return out
 
     def has_status(self, sha: str) -> bool:
         got = self._get(f"/repos/{AGENTS_REPO}/commits/{sha}/status")
@@ -335,7 +468,68 @@ async def load_all_episodes(records: Any) -> list[Episode]:
     return episodes
 
 
-async def run_live(samples: int, tolerance: float, only_pr: int | None = None) -> int:
+def scoped(episodes: list[Episode], files: list[str], faults: set[str] | None) -> list[Episode]:
+    """Episodes a change can affect: its runbooks' alerts, and the chosen faults."""
+    alerts = runbook_alerts(files)
+    return [
+        e
+        for e in episodes
+        if (alerts is None or e.alertnames() & alerts) and (not faults or e.fault_id in faults)
+    ]
+
+
+def gateway_key() -> str:
+    """The eval gate's own key (ADR-0047); the chaos key only until it exists."""
+    return os.environ.get("EVAL_GATEWAY_KEY") or os.environ["CHAOS_GATEWAY_KEY"]
+
+
+async def run_bench(
+    ref: str, base: str, faults: set[str] | None, samples: int, tolerance: float, parallel: int
+) -> int:
+    """Compare a branch with a base on recorded episodes; print only, post nothing."""
+    from .adapters import JudgePanel
+    from .config import load_catalog
+    from .durable import GitHubRecords
+
+    gh = PublicGitHub()
+    model = GatewayReplayer(
+        os.environ["LAB_GATEWAY_URL"], gateway_key(), os.environ.get("SKILL_EVAL_MODEL", "code")
+    )
+    catalog = {f["id"]: f for f in load_catalog()["faults"]}
+    episodes = scoped(
+        await load_all_episodes(GitHubRecords.from_env()), gh.changed(base, ref), faults
+    )
+    res = await evaluate(
+        episodes,
+        catalog,
+        gh.skills_at(base),
+        gh.skills_at(ref),
+        model,
+        JudgePanel.from_env(),
+        samples,
+        tolerance,
+        parallel,
+    )
+    print(
+        json.dumps(
+            {
+                "event": "bench",
+                "ref": ref,
+                "base": base,
+                "episodes": len(episodes),
+                "ok": res.ok and not res.error,
+                "summary": res.summary,
+                "by_fault": res.by_fault,
+                "rates": res.rates,
+            }
+        )
+    )
+    return 0
+
+
+async def run_live(
+    samples: int, tolerance: float, only_pr: int | None = None, parallel: int = 1
+) -> int:
     from .adapters import JudgePanel
     from .config import load_catalog
     from .durable import GitHubRecords
@@ -350,7 +544,7 @@ async def run_live(samples: int, tolerance: float, only_pr: int | None = None) -
     )
     model = GatewayReplayer(
         os.environ["LAB_GATEWAY_URL"],
-        os.environ["CHAOS_GATEWAY_KEY"],
+        gateway_key(),
         os.environ.get("SKILL_EVAL_MODEL", "code"),
     )
     judge = JudgePanel.from_env()
@@ -367,7 +561,7 @@ async def run_live(samples: int, tolerance: float, only_pr: int | None = None) -
         if not only_pr:
             await status.set_status(pr["head"], "pending", "replaying recorded episodes", CONTEXT)
         res = await evaluate(
-            episodes,
+            scoped(episodes, pr["files"], None),
             catalog,
             gh.skills_at(pr["base"]),
             gh.skills_at(pr["head"]),
@@ -375,6 +569,7 @@ async def run_live(samples: int, tolerance: float, only_pr: int | None = None) -
             judge,
             samples,
             tolerance,
+            parallel,
         )
         state = "error" if res.error else ("success" if res.ok and res.by_fault else "failure")
         if not only_pr:
@@ -392,14 +587,26 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--live", action="store_true", help="evaluate open skill PRs (in the cluster)")
     p.add_argument("--samples", type=int, default=3)
     p.add_argument("--tolerance", type=float, default=2.0)
+    p.add_argument("--parallel", type=int, default=1, help="replays in flight at once")
     p.add_argument(
         "--pr", type=int, help="evaluate this PR (any state) and print the result; posts nothing"
     )
+    p.add_argument("--bench", action="store_true", help="compare --ref with --base; posts nothing")
+    p.add_argument("--ref", help="bench: the branch or commit to try")
+    p.add_argument("--base", default="main", help="bench: what to compare with")
+    p.add_argument("--faults", help="bench: only these faults, comma-separated (e.g. F5,F8)")
     args = p.parse_args(argv)
     if not args.live:
         print("dry run: nothing to do without --live (tests cover the logic)")
         return 0
-    return asyncio.run(run_live(args.samples, args.tolerance, args.pr))
+    if args.bench:
+        if not args.ref:
+            p.error("--bench needs --ref")
+        faults = {f.strip() for f in args.faults.split(",")} if args.faults else None
+        return asyncio.run(
+            run_bench(args.ref, args.base, faults, args.samples, args.tolerance, args.parallel)
+        )
+    return asyncio.run(run_live(args.samples, args.tolerance, args.pr, args.parallel))
 
 
 if __name__ == "__main__":
