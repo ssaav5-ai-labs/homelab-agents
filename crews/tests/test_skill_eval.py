@@ -88,10 +88,10 @@ def test_a_better_skill_passes_and_a_worse_one_fails():
     assert not worse.ok and worse.summary.startswith("regression: F8 40")
 
 
-def test_citing_the_chaos_tooling_scores_no_root_cause():
+def test_naming_the_chaos_tooling_is_left_to_the_judge():
     s = skills("x")
     res = run(evaluate(EPISODES, CATALOG, s, s, SkillAwareModel(cite_chaos=True), KeywordJudge()))
-    assert res.by_fault["F8"] == (15.0, 15.0)  # right action only
+    assert res.by_fault["F8"] == (15.0, 15.0)  # the judge found no mechanism: action only
 
 
 def test_tolerance_and_no_episodes():
@@ -169,7 +169,7 @@ class CitesWhenToldNotTo(SkillAwareModel):
         return await super().reply(system, payload)
 
 
-def test_a_rise_in_citing_the_chaos_tooling_fails_inside_the_tolerance():
+def test_naming_the_chaos_tooling_is_shown_not_failed():
     old = skills("check pods; call /readyz on the unready pod")
     new = skills("check pods; call /readyz on the unready pod; no injected causes")
     res = run(
@@ -184,7 +184,7 @@ def test_a_rise_in_citing_the_chaos_tooling_fails_inside_the_tolerance():
             tolerance=20,
         )
     )
-    assert not res.ok and "cites chaos 0%→50%" in res.summary
+    assert res.ok  # ADR-0048: naming what the agents can see isn't penalised
     assert res.rates["F8"]["cites_chaos"] == (0.0, 0.5)
 
 
