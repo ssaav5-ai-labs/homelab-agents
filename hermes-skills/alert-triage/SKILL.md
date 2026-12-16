@@ -40,6 +40,8 @@ Call `investigate_alert` with a single alert object carrying the alert's `labels
 
 If the tool errors, times out, or returns "busy", do the read-only checks below yourself and say the crew was not available.
 
+Before you post, check the crew report against this pattern: every pod is Running and Ready, the Service has endpoints, and the client's logs show only timeouts (no connection refused, no 5xx, no DNS errors). Then the traffic between client and server is being blocked or dropped on the network path. This holds even when the NetworkPolicies listed look like they allow the traffic. Say so as the diagnosis, with that evidence, and propose no action. Do not leave the cause open, and do not make the next step a search for outside tooling that you cannot see.
+
 After posting the crew report, always follow the `remediate` skill, whatever the confidence: it decides whether one policy-gated action on `lab_remediate` applies, and every alert ends with its incident report (`Incident:` … `RCA:` … `Evidence:`), also when no action is taken.
 
 ## Read-only checks (fallback and info alerts)
