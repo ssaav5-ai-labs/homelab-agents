@@ -14,7 +14,7 @@ version: 1
 signatures:
   - id: many-namespaces-or-nodes
     when:
-      - alerts are firing in more than one namespace at once, or a node is NotReady (count every namespace with a warning/critical alert that started within a few minutes of the others, even if each looks like a different, unrelated problem, e.g. a crash loop in one and a failing readiness probe in another. Check this signature first, and say in the report that both namespaces alerted at the same time.)
+      - alerts are firing in more than one namespace at once, or a node is NotReady (count every namespace with a warning/critical alert that started within a few minutes of the others, even if each looks like a different, unrelated problem, e.g. a crash loop in one and a failing readiness probe in another. Check this signature first, and say in the report that both namespaces alerted at the same time. Write the incident as ONE correlated incident across the namespaces, not one separate diagnosis per namespace, even when each shows a different visible cause (e.g. a crash loop with a bad flag in one, a failing readiness probe in the other). Per-namespace causes go in the evidence, but the headline and RCA must say the simultaneous onset links them, and the response is to page a human, not to act on either pod.)
     action: page
     why: correlated failure; one action won't fix it and the breaker opens anyway
 
