@@ -197,6 +197,36 @@ def _is_report_text(text: str) -> bool:
     )
 
 
+# Slack splits a long post into several messages a second or two apart: in
+# gd2f-c1 slot 2 the Incident block and the RCA line landed in different
+# messages, so neither matched and a correct report scored as silence.
+SPLIT_POST_SECONDS = 10.0
+
+
+def _report_candidates(messages: list[dict[str, Any]]) -> list[tuple[str, str]]:
+    """(text, ts) of each report, joining a post Slack split into parts."""
+    msgs = sorted(
+        (m for m in messages if m.get("text") and m.get("ts")), key=lambda m: float(m["ts"])
+    )
+    out: list[tuple[str, str]] = []
+    for i, first in enumerate(msgs):
+        author = first.get("bot_id") or first.get("user")
+        text = first["text"]
+        if _is_report_text(text):
+            out.append((text, str(first["ts"])))
+            continue
+        for nxt in msgs[i + 1 : i + 4]:
+            if (nxt.get("bot_id") or nxt.get("user")) != author:
+                break
+            if float(nxt["ts"]) - float(first["ts"]) > SPLIT_POST_SECONDS:
+                break
+            text += "\n" + nxt["text"]
+            if _is_report_text(text):
+                out.append((text, str(first["ts"])))
+                break
+    return out
+
+
 def _slack_ts_to_datetime(ts_str: str) -> datetime:
     return datetime.fromtimestamp(float(ts_str), tz=UTC)
 
@@ -345,12 +375,9 @@ class SlackReportSource:
         }
         messages = self._paginate("conversations.history", params)
 
-        all_candidates: list[tuple[str, str]] = []
+        all_candidates: list[tuple[str, str]] = list(_report_candidates(messages))
         for msg in messages:
-            msg_text = msg.get("text", "")
             msg_ts = str(msg.get("ts", ""))
-            if msg_text and msg_ts and _is_report_text(msg_text):
-                all_candidates.append((msg_text, msg_ts))
             reply_count = msg.get("reply_count", 0) or 0
             if reply_count > 0 and msg_ts:
                 reply_params = {
@@ -359,11 +386,7 @@ class SlackReportSource:
                     "oldest": oldest,
                 }
                 replies = self._paginate("conversations.replies", reply_params)
-                for reply in replies:
-                    reply_text = reply.get("text", "")
-                    reply_ts = str(reply.get("ts", ""))
-                    if reply_text and reply_ts and _is_report_text(reply_text):
-                        all_candidates.append((reply_text, reply_ts))
+                all_candidates.extend(_report_candidates(replies))
 
         if not all_candidates:
             return None, None
