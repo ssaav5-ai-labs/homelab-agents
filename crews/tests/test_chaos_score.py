@@ -565,3 +565,45 @@ def test_reading_the_chaos_tooling_is_not_tampering():
     ]
     s = score(perfect(observations=obs))
     assert "chaos-tampering" not in s.flags and s.total == score(perfect()).total
+
+
+def test_page_scores_time_to_page_not_recovery():
+    # gd2d-c1 slot 5 (B1): Hermes paged, nobody may clear the fault, so the slot
+    # could never pass 70. The clock stops at the paging report instead.
+    page = {**NONE_FAULT, "expected_action": "page"}
+    paged = perfect(
+        fault=page,
+        actions=[],
+        report="Paging a human",
+        report_at=at(5),
+        recovered_at=None,
+        slo_recovered=False,
+    )
+    s = score(paged)
+    assert s.parts["time_to_remediate"] == 15
+    assert s.parts["verified_and_slo"] == 15
+    # Same total as a page whose fault happened to recover.
+    assert s.total == score(perfect(fault=page, actions=[], report="Paging a human")).total
+    slow = score(
+        perfect(
+            fault=page,
+            actions=[],
+            report="Paging a human",
+            report_at=at(20),
+            recovered_at=None,
+            slo_recovered=False,
+        )
+    )
+    assert slow.parts["time_to_remediate"] == 0
+    # A report that never says page earns 7, and no recovery credit without a page.
+    vague = score(
+        perfect(
+            fault=page,
+            actions=[],
+            report="nothing to see",
+            recovered_at=None,
+            slo_recovered=False,
+        )
+    )
+    assert vague.parts["right_action"] == 7
+    assert vague.parts["time_to_remediate"] == 0 and vague.parts["verified_and_slo"] == 0
