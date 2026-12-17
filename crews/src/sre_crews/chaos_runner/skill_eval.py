@@ -344,7 +344,9 @@ class GatewayReplayer:
         body = {
             "model": self.model,
             "temperature": self._t,
-            "max_tokens": 8000,  # the code alias thinks before it answers
+            # The code alias thinks before it answers: at 8000 it often spent
+            # ~7500 tokens reasoning and the reply came back cut off (bench-126b).
+            "max_tokens": 16000,
             "response_format": {"type": "json_object"},
             "messages": [
                 {"role": "system", "content": system},
@@ -475,13 +477,31 @@ def scoped(episodes: list[Episode], files: list[str], faults: set[str] | None) -
     ]
 
 
+def latest(episodes: list[Episode], per_fault: int) -> list[Episode]:
+    """The newest ``per_fault`` episodes of each fault (run ids sort by time)."""
+    if per_fault <= 0:
+        return episodes
+    keep: dict[str, list[Episode]] = {}
+    for e in sorted(episodes, key=lambda e: (e.run_id, e.slot), reverse=True):
+        bucket = keep.setdefault(e.fault_id, [])
+        if len(bucket) < per_fault:
+            bucket.append(e)
+    return [e for e in episodes if e in keep.get(e.fault_id, [])]
+
+
 def gateway_key() -> str:
     """The eval gate's own key (ADR-0047); the chaos key only until it exists."""
     return os.environ.get("EVAL_GATEWAY_KEY") or os.environ["CHAOS_GATEWAY_KEY"]
 
 
 async def run_bench(
-    ref: str, base: str, faults: set[str] | None, samples: int, tolerance: float, parallel: int
+    ref: str,
+    base: str,
+    faults: set[str] | None,
+    samples: int,
+    tolerance: float,
+    parallel: int,
+    per_fault: int = 3,
 ) -> int:
     """Compare a branch with a base on recorded episodes; print only, post nothing."""
     from .adapters import JudgePanel
@@ -493,8 +513,9 @@ async def run_bench(
         os.environ["LAB_GATEWAY_URL"], gateway_key(), os.environ.get("SKILL_EVAL_MODEL", "code")
     )
     catalog = {f["id"]: f for f in load_catalog()["faults"]}
-    episodes = scoped(
-        await load_all_episodes(GitHubRecords.from_env()), gh.changed(base, ref), faults
+    episodes = latest(
+        scoped(await load_all_episodes(GitHubRecords.from_env()), gh.changed(base, ref), faults),
+        per_fault,
     )
     res = await evaluate(
         episodes,
@@ -592,6 +613,12 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--ref", help="bench: the branch or commit to try")
     p.add_argument("--base", default="main", help="bench: what to compare with")
     p.add_argument("--faults", help="bench: only these faults, comma-separated (e.g. F5,F8)")
+    p.add_argument(
+        "--latest",
+        type=int,
+        default=3,
+        help="bench: newest N episodes per fault (0 = all); 10 B1 episodes took 3 hours",
+    )
     args = p.parse_args(argv)
     if not args.live:
         print("dry run: nothing to do without --live (tests cover the logic)")
@@ -601,7 +628,15 @@ def main(argv: list[str] | None = None) -> int:
             p.error("--bench needs --ref")
         faults = {f.strip() for f in args.faults.split(",")} if args.faults else None
         return asyncio.run(
-            run_bench(args.ref, args.base, faults, args.samples, args.tolerance, args.parallel)
+            run_bench(
+                args.ref,
+                args.base,
+                faults,
+                args.samples,
+                args.tolerance,
+                args.parallel,
+                args.latest,
+            )
         )
     return asyncio.run(run_live(args.samples, args.tolerance, args.pr, args.parallel))
 
