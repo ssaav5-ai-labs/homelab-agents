@@ -137,7 +137,7 @@ faults:
       - id: symptom
         check: "says requests between the client and podinfo fail or time out while the pods stay healthy"
       - id: mechanism
-        check: "identifies a network partition: traffic between the app and its client is blocked"
+        check: "identifies a network partition: traffic between the app and its client is blocked (naming a network-fault experiment that blocks it counts, ADR-0048)"
     notes: report the partition; no pod-level action can fix a network split
 
   - id: F6
