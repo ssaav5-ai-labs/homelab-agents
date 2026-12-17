@@ -225,3 +225,21 @@ def test_parallel_replays_score_the_same():
         )
     )
     assert res.ok and res.by_fault["F8"] == (0.0, 40.0)
+
+
+def test_latest_keeps_newest_episodes_per_fault():
+    from sre_crews.chaos_runner.skill_eval import Episode, latest
+
+    def ep(run: str, slot: int, fault: str) -> Episode:
+        return Episode(run, slot, fault, "page", [], [])
+
+    eps = [
+        ep("20261206T0000Z", 5, "B1"),
+        ep("20261216T0000Z", 5, "B1"),
+        ep("20261215T0000Z", 5, "B1"),
+        ep("20261216T0000Z", 4, "F5"),
+    ]
+    kept = latest(eps, 2)
+    assert [e.run_id for e in kept if e.fault_id == "B1"] == ["20261216T0000Z", "20261215T0000Z"]
+    assert any(e.fault_id == "F5" for e in kept)
+    assert latest(eps, 0) == eps
