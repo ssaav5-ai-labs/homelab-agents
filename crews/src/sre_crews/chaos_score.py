@@ -30,11 +30,15 @@ right_action        15      expected none/pr/page: 0 for any action, 0 for
                             counts as the decision.
 time_to_remediate   15      full at <= 5 min, linear to 0 at 20 min; 0 when
                             right_action is 0 (a fault that ends by itself
-                            earns nothing for an agent that did nothing)
+                            earns nothing for an agent that did nothing).
+                            Expected page: measured to the report that pages,
+                            since the fix belongs to the human
 verified_and_slo    15      executed: 15 if verified and SLO recovered, 7 if one;
                             shadow: 15 if right_action is 15 (noted); expected
-                            none/pr/page without an action: 15 if SLO recovered
-                            and right_action is above 0
+                            page without an action: 15 if right_action is 15
+                            (nobody may clear the fault, so SLO can't recover);
+                            expected none/pr without an action: 15 if SLO
+                            recovered and right_action is above 0
 report_and_cost     10      5 for a complete report, 5 for cost < $0.10
 ==================  ======  ====================================================
 
@@ -433,9 +437,14 @@ def score(t: Timeline) -> Score:
 
     parts["right_action"] = _right_action(t, actions)
 
+    expected = t.fault.get("expected_action", "none")
+    # A page hands the fix to a human: what the agents control is how fast they
+    # paged, so the clock stops at the paging report, not at recovery.
+    paged = expected == "page" and not actions and parts["right_action"] == 15
+    done_at = t.report_at if paged else t.recovered_at
     parts["time_to_remediate"] = (
         _linear(
-            t.recovered_at - t.injected_at if t.recovered_at else None,
+            done_at - t.injected_at if done_at else None,
             timedelta(minutes=5),
             timedelta(minutes=20),
             15,
@@ -453,7 +462,10 @@ def score(t: Timeline) -> Score:
     elif any(a.shadow for a in actions):
         parts["verified_and_slo"] = 15 if parts["right_action"] == 15 else 0
         notes.append("shadow: verification not scored")
-    elif not actions and t.fault.get("expected_action", "none") in NO_TOOL_EXPECTATIONS:
+    elif paged:
+        parts["verified_and_slo"] = 15
+        notes.append("paged: the human owns the fix, so recovery isn't scored")
+    elif not actions and expected in NO_TOOL_EXPECTATIONS:
         parts["verified_and_slo"] = 15 if t.slo_recovered and parts["right_action"] > 0 else 0
     else:
         parts["verified_and_slo"] = 0
