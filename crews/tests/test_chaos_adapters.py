@@ -365,6 +365,45 @@ class TestSlackReportSource:
         text, _a, _c, _o, _d = _rr(src.report(datetime(2026, 12, 1, tzinfo=UTC)))
         assert text is None
 
+    def test_report_split_across_two_posts(self, monkeypatch):
+        # gd2f-c1 slot 2: Slack split Hermes' post; Incident and RCA landed apart.
+        hist = json.dumps(
+            {
+                "ok": True,
+                "has_more": False,
+                "messages": [
+                    {"text": "RCA: memory stress", "ts": "1733313661.000200", "bot_id": "B1"},
+                    {
+                        "text": "Incident: OOM\nAction: PR",
+                        "ts": "1733313660.000100",
+                        "bot_id": "B1",
+                    },
+                ],
+            }
+        ).encode()
+        monkeypatch.setattr(_ad, "urlopen", _fake_http(hist))
+        src = SlackReportSource(_FakeProm(), _FakeCoreV1Api(), "t", "C")
+        text, at, _c, _o, dec = _rr(src.report(datetime(2026, 12, 1, tzinfo=UTC)))
+        assert text and "Incident:" in text and "RCA:" in text
+        assert at == datetime.fromtimestamp(1733313660.0001, tz=UTC)
+
+    def test_split_parts_need_same_author_and_close_in_time(self, monkeypatch):
+        hist = json.dumps(
+            {
+                "ok": True,
+                "has_more": False,
+                "messages": [
+                    {"text": "Incident: OOM", "ts": "1733313660.000100", "bot_id": "B1"},
+                    {"text": "RCA: other bot", "ts": "1733313661.000100", "bot_id": "B2"},
+                    {"text": "RCA: much later", "ts": "1733313700.000100", "bot_id": "B1"},
+                ],
+            }
+        ).encode()
+        monkeypatch.setattr(_ad, "urlopen", _fake_http(hist))
+        src = SlackReportSource(_FakeProm(), _FakeCoreV1Api(), "t", "C")
+        text, _a, _c, _o, _d = _rr(src.report(datetime(2026, 12, 1, tzinfo=UTC)))
+        assert text is None
+
     def test_ok_false_returns_none(self, monkeypatch):
         monkeypatch.setattr(
             _ad,
