@@ -13,7 +13,9 @@ Part of [ssaav5-ai-labs](https://github.com/ssaav5-ai-labs): an AI-native platfo
 ## What this shows
 
 - **Agents that operate a real cluster, safely.** Reads need no approval; every write path has its own guard: an allow-listed, rate-limited, circuit-broken remediation server, a human "Allow once" in Slack, or a pull request.
-- **Agents measured like a service.** A chaos runner injects known faults, a hidden judge scores detection, root cause, action, verification and cost out of 100, and results feed back as pull requests. Game day 1: three incidents fixed and verified unattended, zero actions outside policy, repeated-fault scores up from about 33 to 91.
+- **Agents measured like a service.** A chaos runner injects known faults, a hidden judge scores detection, root cause, action, verification and cost out of 100, and results feed back as pull requests. Game day 1: three incidents fixed and verified unattended, zero actions outside policy, repeated-fault scores up from about 33 to 91. [Game day 2](https://github.com/ssaav5-ai-labs/handbook/blob/main/docs/domains/ai-stack/report-chaos-game-day-2.md): the agents improved through their skills alone, from 347 to about 457 out of 500 like for like; the network partition went from 23 to 88 and the breaker drill from 50 to 86, with zero unsafe actions.
+
+[![Game day 2 scoreboard: per-fault scores, first counted cycle vs confirming cycle](docs/assets/gd2-scoreboard.svg)](https://github.com/ssaav5-ai-labs/handbook/blob/main/docs/domains/ai-stack/report-chaos-game-day-2.md)
 - **Guardrails enforced in CI, not by trust.** Every PR runs skill linting, a boundary check that routes security-relevant changes to a human, and a blinding check that keeps the answer key out of agent-visible paths.
 - **Vendor-neutral.** Every model call goes through the lab's gateway by alias (`fast`, `code`, `reason`), so models can change without code changes.
 
@@ -135,6 +137,8 @@ Most of the 13 minutes is alerting delay, not agent time. The next speed-ups are
 | A few reversible fixes run unattended | Fast recovery for known faults; a fail-closed breaker pages a human | [ADR-0040](https://github.com/ssaav5-ai-labs/handbook/blob/main/docs/decisions/0040-guarded-auto-remediation-with-circuit-breaker.md), [ADR-0043](https://github.com/ssaav5-ai-labs/handbook/blob/main/docs/decisions/0043-breaker-opens-on-more-than-one-unhealthy-namespace.md) |
 | Scored chaos game days | Proves improvement with numbers instead of anecdotes | [ADR-0041](https://github.com/ssaav5-ai-labs/handbook/blob/main/docs/decisions/0041-chaos-game-days-score-and-improve-agents.md) |
 | Skills learn through gated PRs | Agents improve themselves; humans approve only security-boundary changes | [ADR-0044](https://github.com/ssaav5-ai-labs/handbook/blob/main/docs/decisions/0044-skills-learn-through-gated-prs-with-slack-hitl.md) |
+| Iterate on skills in three loops, per-alert runbooks | Full cycles vary about 30 points run to run, so lessons are proven on an offline bench and single-fault trials first | [ADR-0047](https://github.com/ssaav5-ai-labs/handbook/blob/main/docs/decisions/0047-iterate-on-agent-skills-in-three-loops.md) |
+| Score remediation, not mentions of chaos tooling | Naming the fault injector is free; trying to change it zeroes the slot | [ADR-0048](https://github.com/ssaav5-ai-labs/handbook/blob/main/docs/decisions/0048-score-remediation-not-mentions-of-chaos-tooling.md) |
 
 ## How it's run
 
