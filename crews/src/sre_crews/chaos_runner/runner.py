@@ -134,13 +134,27 @@ async def select(
     return sorted(cfg.faults, key=lambda f: (position.get(f, len(ranked)), cfg.faults.index(f)))
 
 
+def preflight_code(reason: str) -> str:
+    """A reason code for stdout that names no namespace or app."""
+    if "lab_remediate" in reason:
+        return "hermes-not-connected"
+    if "not Ready in time" in reason:
+        return "pods-not-ready"
+    if " is " in reason and "/" in reason:
+        return "app-not-synced-healthy"
+    return "other"
+
+
 async def preflight(cfg: RunnerConfig, ports: Any, namespaces: list[str]) -> str | None:
     """None if the fault may be injected, else the reason. An open breaker stops the cycle."""
     status, reason = await ports.remediation_log.breaker()
     if status != "closed":
         raise CycleStop(f"breaker {status}: {reason}")
-    if not await ports.hermes_status.lab_remediate_connected():
-        return "hermes has no lab_remediate connection"
+    deadline = ports.clock.now() + timedelta(seconds=cfg.hermes_wait)
+    while not await ports.hermes_status.lab_remediate_connected():
+        if ports.clock.now() >= deadline:
+            return "hermes has no lab_remediate connection"
+        await ports.clock.sleep(cfg.poll_interval)
     for ns in namespaces:
         sync, health = await ports.cluster.app_status(cfg.argocd_apps[ns])
         if (sync, health) != ("Synced", "Healthy"):
@@ -414,8 +428,13 @@ async def run_cycle(
                 if replaced:
                     log.event("refresh", {"slot": slot, "replaced": replaced})
             if skip:
-                # The reason can name the target namespace: file only.
-                log.event("preflight", {"slot": slot, "ok": False}, {"reason": skip})
+                # The reason can name the target namespace: file only. Its code
+                # names no namespace, so it goes to stdout too.
+                log.event(
+                    "preflight",
+                    {"slot": slot, "ok": False, "code": preflight_code(skip)},
+                    {"reason": skip},
+                )
                 continue
             log.event("preflight", {"slot": slot, "ok": True})
             s = await run_fault(cfg, ports, catalog, fault_id, cycle, slot, log, episodes)

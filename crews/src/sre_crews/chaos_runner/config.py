@@ -90,6 +90,10 @@ class RunnerConfig:
     # with no lastState for the agents to misread (cycle 1, slot 3). Each
     # replacement may take this long to turn Ready, else the slot is skipped.
     refresh_timeout: int = 240
+    # A freshly restarted Hermes counts as connected to lab-remediate only once
+    # it logs "connected" or is 2 minutes old. Preflight waits this long for it
+    # instead of skipping every slot of the first run (gd2c-c1-1410, gd2d-c1-1820).
+    hermes_wait: int = 300
     argocd_apps: dict[str, str] = field(
         default_factory=lambda: {"chaos-lab": "chaos-lab", "chaos-lab-b": "chaos-lab-b"}
     )
