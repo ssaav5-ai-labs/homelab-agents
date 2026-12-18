@@ -353,8 +353,35 @@ def test_hermes_disconnected_skips_fault(tmp_path):
     cfg = cfg_for(tmp_path)
     ports = lab_ports(cfg)
     ports.hermes_status.connected = False
-    result = run(run_cycle(cfg, ports, 1, ["F8"], out=io.StringIO()))
+    out = io.StringIO()
+    result = run(run_cycle(cfg, ports, 1, ["F8"], out=out))
     assert result.scores == [] and ports.pod_http.posts == []
+    assert '"code": "hermes-not-connected"' in out.getvalue()
+
+
+def test_preflight_waits_for_hermes_to_reconnect(tmp_path):
+    # gd2d-c1-1820: Hermes had just restarted, and every slot was skipped in 11 s.
+    from sre_crews.chaos_runner.runner import preflight
+
+    cfg = cfg_for(tmp_path)
+    ports = lab_ports(cfg)
+    calls = {"n": 0}
+
+    async def later() -> bool:
+        calls["n"] += 1
+        return calls["n"] > 3
+
+    ports.hermes_status.lab_remediate_connected = later
+    assert run(preflight(cfg, ports, ["chaos-lab"])) is None
+    assert calls["n"] == 4
+
+
+def test_preflight_codes_name_no_namespace():
+    from sre_crews.chaos_runner.runner import preflight_code
+
+    assert preflight_code("hermes has no lab_remediate connection") == "hermes-not-connected"
+    assert preflight_code("chaos-lab is OutOfSync/Healthy") == "app-not-synced-healthy"
+    assert preflight_code("replacement for chaos-lab/p not Ready in time") == "pods-not-ready"
 
 
 def test_unhealthy_app_skips_fault(tmp_path):

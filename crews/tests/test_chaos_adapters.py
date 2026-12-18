@@ -986,6 +986,34 @@ def test_grafana_alerts_counts_grafana_managed_alerting(monkeypatch):
     assert got[0]["startsAt"] == datetime(2026, 12, 5, 16, 40, 20, 123456, tzinfo=UTC)
 
 
+def test_grafana_alerts_only_counts_the_homelab_folder(monkeypatch):
+    # gd2f-c1 slot 2: the Asserts app's KubeContainerOomKiller (folder
+    # knowledge-graph) was recorded although Hermes never sees that folder.
+    since = datetime(2026, 12, 17, 11, 57, tzinfo=UTC)
+    listed = [
+        {
+            "labels": {"alertname": "ChaosLabOOMKilled", "grafana_folder": "homelab"},
+            "state": "Alerting",
+            "activeAt": "2026-12-17T11:59:20Z",
+        },
+        {
+            "labels": {"alertname": "KubeContainerOomKiller", "grafana_folder": "knowledge-graph"},
+            "state": "Alerting",
+            "activeAt": "2026-12-17T11:59:00Z",
+        },
+        {
+            "labels": {"alertname": "NoFolderLabel"},
+            "state": "Alerting",
+            "activeAt": "2026-12-17T11:59:30Z",
+        },
+    ]
+    monkeypatch.setenv("GRAFANA_URL", "https://grafana.example")
+    monkeypatch.setenv("GRAFANA_TOKEN", "t")
+    monkeypatch.setattr(_ad, "urlopen", lambda req, timeout: _grafana_alerts_response(listed))
+    got = asyncio.run(_ad.GrafanaAlerts().firing(since))
+    assert [a["alertname"] for a in got] == ["ChaosLabOOMKilled", "NoFolderLabel"]
+
+
 def test_grafana_alerts_logs_states_when_none_firing(monkeypatch, caplog):
     since = datetime(2026, 12, 5, 16, 37, 58, tzinfo=UTC)
     listed = [
