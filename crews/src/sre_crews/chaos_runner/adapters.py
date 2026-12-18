@@ -928,6 +928,7 @@ class GrafanaAlerts:
         self._url = os.environ.get("GRAFANA_URL", "")
         self._token = os.environ.get("GRAFANA_TOKEN", "")
         self._last_states: list[str] = []  # log the states once, not every poll
+        self._folder = os.environ.get("GRAFANA_ALERTS_FOLDER", "homelab")
 
     async def firing(self, since: datetime) -> list[dict[str, Any]]:
         # The lab alerts are Grafana-managed (folder "homelab"), which this path
@@ -956,6 +957,12 @@ class GrafanaAlerts:
             except (ValueError, TypeError):
                 continue
             if at < since:
+                continue
+            # Watch what Hermes watches: it polls only this folder, so other
+            # Grafana-managed rules (the Asserts app's KubeContainerOomKiller in
+            # gd2f-c1 slot 2) mustn't count as a second alerting namespace.
+            folder = (a.get("labels") or {}).get("grafana_folder")
+            if folder and folder != self._folder:
                 continue
             alerts.append(
                 {
