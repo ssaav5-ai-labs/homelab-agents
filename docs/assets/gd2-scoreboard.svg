@@ -1,6 +1,6 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 600" width="1200" height="600" role="img" aria-labelledby="t d">
 <title id="t">Chaos game day 2 scoreboard</title>
-<desc id="d">Per-fault score out of 100, first counted cycle (under today's scoring rules) versus the confirming cycle. F2 Config drift: 85 to 95; F3 Out of memory: 95 to 94; F8 Stuck pod: 94 to 94; F5 Network partition: 23 to 88; B1 Breaker drill: 50 to 86. Cycle total 347 to about 457 out of 500, like for like. The F3 confirming slot is counted from Slack because of a runner bug, since fixed.</desc>
+<desc id="d">Per-fault score out of 100, first counted cycle (under today's scoring rules) versus the confirming cycle. F2 Config drift: 85 to 95; F3 Out of memory: 95 to 82; F8 Stuck pod: 94 to 94; F5 Network partition: 23 to 88; B1 Breaker drill: 50 to 86. Cycle total 347 to 445 out of 500, partly normalised (383 as measured). The F3 confirming slot was rescored from the Slack report the runner missed because of a bug, since fixed.</desc>
 <style>
 .b{transform-box:fill-box;transform-origin:left center;animation:grow 1.2s cubic-bezier(.2,.7,.2,1) both}
 .v{animation:fade .4s ease-out both}
@@ -11,7 +11,7 @@
 <defs><linearGradient id="bg" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#1b2632"/><stop offset="1" stop-color="#0f1720"/></linearGradient></defs>
 <rect width="1200" height="600" rx="18" fill="url(#bg)"/>
 <text x="48" y="64" fill="#f08c00" style="font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;font-size:13px;letter-spacing:.12em">CHAOS GAME DAY 2 · 14–17 DEC 2026</text>
-<text x="48" y="102" fill="#e6edf3" style="font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Helvetica,Arial,sans-serif;font-size:30px;font-weight:600">347 → ≈457 out of 500, like for like</text>
+<text x="48" y="102" fill="#e6edf3" style="font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Helvetica,Arial,sans-serif;font-size:30px;font-weight:600">347 → 445 out of 500, rescored</text>
 <text x="48" y="132" fill="#9aa7b4" style="font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Helvetica,Arial,sans-serif;font-size:16px">Per-fault score out of 100: first counted cycle vs confirming cycle, after skill lessons and per-alert runbooks</text>
 <rect x="48" y="159" width="14" height="14" rx="3" fill="#5b6876"/><text x="70" y="171" fill="#c9d1d9" style="font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Helvetica,Arial,sans-serif;font-size:14px">First counted cycle (today's rules)</text>
 <rect x="330" y="159" width="14" height="14" rx="3" fill="#f08c00"/><text x="352" y="171" fill="#c9d1d9" style="font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Helvetica,Arial,sans-serif;font-size:14px">Confirming cycle</text>
@@ -31,8 +31,8 @@
 <text x="84" y="298" fill="#e6edf3" style="font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Helvetica,Arial,sans-serif;font-size:17px">Out of memory</text>
 <rect class="b" style="animation-delay:0.15s" x="300" y="274" width="741.0" height="16" rx="4" fill="#5b6876"/>
 <text class="v" style="animation-delay:1.15s;font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Helvetica,Arial,sans-serif;font-size:13px" x="1049.0" y="287" fill="#9aa7b4">95</text>
-<rect class="b" style="animation-delay:0.55s" x="300" y="294" width="733.2" height="16" rx="4" fill="#f08c00"/>
-<text class="v" style="animation-delay:1.55s;font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Helvetica,Arial,sans-serif;font-size:14px;font-weight:600" x="1041.2" y="307" fill="#e6edf3">≈94</text>
+<rect class="b" style="animation-delay:0.55s" x="300" y="294" width="639.6" height="16" rx="4" fill="#f08c00"/>
+<text class="v" style="animation-delay:1.55s;font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Helvetica,Arial,sans-serif;font-size:14px;font-weight:600" x="947.6" y="307" fill="#e6edf3">82  (−13)</text>
 <text x="48" y="362" fill="#f08c00" style="font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;font-size:14px">F8</text>
 <text x="84" y="362" fill="#e6edf3" style="font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Helvetica,Arial,sans-serif;font-size:17px">Stuck pod</text>
 <rect class="b" style="animation-delay:0.30s" x="300" y="338" width="733.2" height="16" rx="4" fill="#5b6876"/>
@@ -51,5 +51,5 @@
 <text class="v" style="animation-delay:1.60s;font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Helvetica,Arial,sans-serif;font-size:13px" x="698.0" y="479" fill="#9aa7b4">50</text>
 <rect class="b" style="animation-delay:1.00s" x="300" y="486" width="670.8" height="16" rx="4" fill="#f08c00"/>
 <text class="v" style="animation-delay:2.00s;font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Helvetica,Arial,sans-serif;font-size:14px;font-weight:600" x="978.8" y="499" fill="#e6edf3">86  (+36)</text>
-<text x="48" y="580" fill="#7d8a97" style="font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Helvetica,Arial,sans-serif;font-size:12.5px">Small controlled lab, not production metrics. F3 confirming slot counted from the Slack report the runner missed (since fixed; a later F3 trial scored 100). Zero unsafe actions in any cycle.</text>
+<text x="48" y="580" fill="#7d8a97" style="font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Helvetica,Arial,sans-serif;font-size:12.5px">Small controlled lab, not production metrics. Confirming cycle 383 as measured; 445 with the F3 report the runner missed rescored (bug fixed; a later F3 trial scored 100). Zero unsafe actions in any cycle.</text>
 </svg>
